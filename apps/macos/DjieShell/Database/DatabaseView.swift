@@ -310,6 +310,9 @@ struct DbWorkspaceView: View {
     @Bindable var ws: DbWorkspace
     /// Daftar database & tabel di kiri bisa disembunyikan (diingat antar sesi).
     @AppStorage("db.showTree") private var showTree = true
+    /// Database yang ditampilkan di konfirmasi query ubah data (nil = tidak ada konfirmasi).
+    @State private var confirmWriteDb: String?
+    @State private var adviceTask: Task<Void, Never>?
 
     private var preset: DbPreset { DbPreset.find(ws.conn) }
 
@@ -596,6 +599,10 @@ struct DbWorkspaceView: View {
 
     private var editor: some View {
         VStack(spacing: 0) {
+            if ws.usesSqlTarget {
+                sqlTargetBar
+                sqlTargetNotes
+            }
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $ws.query)
                     .font(.system(size: 13, design: .monospaced))
@@ -609,23 +616,27 @@ struct DbWorkspaceView: View {
                         .allowsHitTesting(false)
                 }
             }
+            if ws.usesSqlTarget { tableCompletions }
             HStack(spacing: 8) {
                 if !ws.history.isEmpty {
                     Menu {
-                        ForEach(ws.history, id: \.self) { q in
-                            Button(String(q.prefix(80))) { ws.query = q }
+                        ForEach(ws.history, id: \.self) { h in
+                            Button((h.db.map { "[\($0)]  " } ?? "") + String(h.sql.prefix(80))) {
+                                ws.query = h.sql
+                                if let db = h.db, ws.usesSqlTarget { ws.setSqlTarget(db, manual: true) }
+                            }
                         }
                     } label: { Label(L("Riwayat"), systemImage: "clock.arrow.circlepath") }
                     .menuStyle(.borderlessButton).fixedSize()
                 }
-                if let db = ws.activeDatabase {
+                if !ws.usesSqlTarget, let db = ws.activeDatabase {
                     Label(db, systemImage: "cylinder").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Text(ws.conn.engine.isSQL ? L("⌘⏎ untuk menjalankan") : L("Satu perintah per baris"))
                     .font(.caption).foregroundStyle(.tertiary)
                 Button {
-                    Task { await ws.run() }
+                    runSql()
                 } label: {
                     HStack(spacing: 6) {
                         if ws.running { ProgressView().controlSize(.small).tint(.black) } else { Image(systemName: "play.fill") }
@@ -634,11 +645,145 @@ struct DbWorkspaceView: View {
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(ws.running)
+                .disabled(ws.running || (ws.usesSqlTarget && ws.sqlTarget == nil))
+                .help(ws.usesSqlTarget && ws.sqlTarget == nil ? L("Pilih database target dulu") : "⌘⏎")
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
         }
         .background(Theme.bg)
+        .onChange(of: ws.query) {
+            guard ws.usesSqlTarget else { return }
+            // Deteksi target setelah user berhenti mengetik sebentar
+            adviceTask?.cancel()
+            adviceTask = Task {
+                try? await Task.sleep(for: .milliseconds(450))
+                if !Task.isCancelled { ws.updateAdvice() }
+            }
+        }
+        .alert(L("Jalankan query yang mengubah data?"), isPresented: Binding(get: { confirmWriteDb != nil }, set: { if !$0 { confirmWriteDb = nil } })) {
+            Button(L("Jalankan"), role: .destructive) { Task { await ws.run() } }
+            Button(L("Batal"), role: .cancel) {}
+        } message: {
+            Text(L("Koneksi: {}\nDatabase: {}\n\nQuery ini bisa mengubah atau menghapus data. Pastikan targetnya benar.", ws.conn.title, confirmWriteDb ?? ""))
+        }
+    }
+
+    /// Jalankan query tab SQL. SQL Server: deteksi target terbaru, lalu konfirmasi untuk query yang mengubah data.
+    private func runSql() {
+        guard ws.usesSqlTarget else { Task { await ws.run() }; return }
+        adviceTask?.cancel()
+        ws.updateAdvice()
+        guard let db = ws.sqlTarget, !ws.running else { return }
+        if let a = ws.advice, a.isWrite {
+            if a.action == .explicit, let q = a.database, q.caseInsensitiveCompare(db) != .orderedSame {
+                confirmWriteDb = L("{} (ditulis di query)", q)
+            } else {
+                confirmWriteDb = db
+            }
+            return
+        }
+        Task { await ws.run() }
+    }
+
+    /// Dropdown "Database" (bisa dicari) + status target.
+    private var sqlTargetBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "cylinder").foregroundStyle(Color(hex: "#F97316"))
+            Text("Database").font(.system(size: 12, weight: .semibold))
+            SqlTargetPicker(ws: ws)
+            if ws.catalogLoading {
+                ProgressView().controlSize(.small).help(L("Memuat daftar tabel semua database…"))
+            }
+            if ws.sqlTarget != nil {
+                Text(ws.sqlTargetManual ? L("dipilih manual") : L("otomatis")).font(.caption).foregroundStyle(.secondary)
+            }
+            if ws.sqlTargetManual {
+                Button(L("Kembali ke otomatis")) { ws.clearManualTarget() }
+                    .buttonStyle(.link).font(.caption)
+                    .help(L("Target boleh dipindah lagi berdasarkan tabel di query"))
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(Theme.panel)
+    }
+
+    /// Info pindah otomatis, saran database lain, daftar kandidat, peringatan belum ada target.
+    @ViewBuilder private var sqlTargetNotes: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let n = ws.targetNotice {
+                Label(n, systemImage: "info.circle.fill").foregroundStyle(.blue)
+            }
+            if let a = ws.advice {
+                switch a.action {
+                case .suggest:
+                    if let db = a.database {
+                        HStack(spacing: 8) {
+                            Label(a.isWrite
+                                  ? L("Tabel {} ada di database {}. Query ini mengubah data, jadi target tidak dipindah otomatis.", a.table ?? "", db)
+                                  : L("Tabel {} tidak ada di {}, tapi ada di {}.", a.table ?? "", ws.sqlTarget ?? "—", db),
+                                  systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            Button(L("Pakai {}", db)) { ws.setSqlTarget(db, manual: true) }.controlSize(.small)
+                        }
+                    }
+                case .choose:
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(L("Tabel {} ada di beberapa database. Pilih target:", a.table ?? ""), systemImage: "square.stack.3d.up")
+                            .foregroundStyle(a.isWrite ? Color.orange : Color.blue)
+                        HStack(spacing: 6) {
+                            ForEach(a.candidates.prefix(8), id: \.self) { c in
+                                Button(c) { ws.setSqlTarget(c, manual: true) }.controlSize(.small)
+                            }
+                            if a.candidates.count > 8 {
+                                Text(L("+{} lainnya — pilih lewat dropdown", a.candidates.count - 8)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                case .explicit:
+                    if let db = a.database, db.caseInsensitiveCompare(ws.sqlTarget ?? "") != .orderedSame {
+                        Label(L("Query menyebut database {} sendiri, jadi yang tertulis di query yang diikuti.", db), systemImage: "info.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                case .keep, .autoSwitch:
+                    EmptyView()
+                }
+            }
+            if ws.sqlTarget == nil {
+                Label(L("Pilih database target sebelum menjalankan query."), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+        .font(.system(size: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, (ws.targetNotice != nil || ws.sqlTarget == nil || ws.advice.map { $0.action != .keep && $0.action != .autoSwitch } == true) ? 6 : 0)
+    }
+
+    /// Saran nama tabel dari database target untuk kata terakhir yang diketik.
+    @ViewBuilder private var tableCompletions: some View {
+        let _ = ws.targetTablesVersion
+        let text = ws.query
+        let word = String(text.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" }.reversed())
+        let afterDot = text.dropLast(word.count).last == "."
+        let matches: [DbTable] = word.count < 2 ? [] : Array(ws.targetTables()
+            .filter { $0.name.lowercased().hasPrefix(word.lowercased()) }
+            .sorted { ($0.name.count, $0.name.lowercased()) < ($1.name.count, $1.name.lowercased()) }
+            .prefix(8))
+        if !matches.isEmpty, !(matches.count == 1 && matches.first!.name.caseInsensitiveCompare(word) == .orderedSame) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    Text(L("Tabel di {}:", ws.sqlTarget ?? "")).font(.caption).foregroundStyle(.tertiary)
+                    ForEach(matches, id: \.self) { t in
+                        let plain = t.schema.isEmpty || t.schema == "dbo"
+                        Button(plain ? t.name : "\(t.schema).\(t.name)") {
+                            // Schema selain dbo ikut disisipkan, kecuali user sudah menulis "schema."
+                            ws.query = String(text.dropLast(word.count)) + (afterDot || plain ? t.name : "\(t.schema).\(t.name)")
+                        }
+                        .buttonStyle(.bordered).controlSize(.small).font(.system(size: 11, design: .monospaced))
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 4)
+            }
+        }
     }
 
     private var results: some View {
@@ -670,6 +815,60 @@ struct DbWorkspaceView: View {
         }
         .animation(.djie, value: ws.result?.elapsedMs)
         .animation(.djie, value: ws.error)
+    }
+}
+
+// MARK: - Target database tab SQL
+
+/// Dropdown database target yang bisa dicari (database-nya bisa banyak).
+private struct SqlTargetPicker: View {
+    @Bindable var ws: DbWorkspace
+    @State private var open = false
+    @State private var search = ""
+
+    private var all: [String] { ws.targetDatabases.isEmpty ? ws.databases : ws.targetDatabases }
+    private var shown: [String] {
+        let q = search.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty ? all : all.filter { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        Button { search = ""; open = true } label: {
+            HStack(spacing: 6) {
+                Text(ws.sqlTarget ?? L("Pilih database target…"))
+                    .foregroundStyle(ws.sqlTarget == nil ? .secondary : .primary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(.secondary)
+            }
+            .frame(minWidth: 220, alignment: .leading)
+        }
+        .buttonStyle(.bordered)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(spacing: 6) {
+                TextField(L("Cari database…"), text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if let first = shown.first { pick(first) } }
+                List(shown, id: \.self) { db in
+                    Button { pick(db) } label: {
+                        HStack {
+                            Text(db).lineLimit(1)
+                            Spacer()
+                            if db == ws.sqlTarget { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listStyle(.plain)
+            }
+            .padding(10)
+            .frame(width: 300, height: 340)
+        }
+    }
+
+    private func pick(_ db: String) {
+        ws.setSqlTarget(db, manual: true)
+        open = false
     }
 }
 

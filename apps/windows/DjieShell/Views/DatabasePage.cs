@@ -4,11 +4,13 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using uniffi.djie_core;
+using Popup = Microsoft.UI.Xaml.Controls.Primitives.Popup;
 
 namespace DjieShell.Views;
 
@@ -20,11 +22,30 @@ internal sealed class DatabasePage : PageBase
     private string _treeFilter = "";
     private string _overviewFilter = "";
     private TextBox? _sqlBox;
+    private readonly Action _targetChanged;
+    private DispatcherQueueTimer? _adviceTimer;
+    // Bagian target database tab SQL yang sedang tampil: diperbarui langsung tanpa membangun ulang editor
+    private DropDownButton? _dbBtn;
+    private TextBlock? _dbName;
+    private TextBlock? _hint;
+    private ProgressRing? _catalogRing;
+    private TextBlock? _targetMode;
+    private FrameworkElement? _autoBtn;
+    private StackPanel? _targetNotes;
+    private Button? _runBtn;
+    // Saran nama tabel: daftar yang muncul tepat di bawah kursor
+    private Popup? _acPopup;
+    private StackPanel? _acList;
+    private List<DbTable> _acItems = [];
+    private int _acIndex;
+    private Action<DbTable>? _acAccept;
+    private (double W, double H) _mono;
 
     public DatabasePage() : base("data", "db", "nav", "backup")
     {
         _wsChanged = () => DispatcherQueue.TryEnqueue(RenderWorkspace);
-        Unloaded += (_, _) => { if (_ws != null) _ws.Changed -= _wsChanged; };
+        _targetChanged = () => DispatcherQueue.TryEnqueue(UpdateTargetUi);
+        Unloaded += (_, _) => { if (_ws != null) { _ws.Changed -= _wsChanged; _ws.SqlTargetChanged -= _targetChanged; } _adviceTimer?.Stop(); };
         Render();
     }
 
@@ -32,9 +53,9 @@ internal sealed class DatabasePage : PageBase
     {
         if (_ws != M.DbWorkspace)
         {
-            if (_ws != null) _ws.Changed -= _wsChanged;
+            if (_ws != null) { _ws.Changed -= _wsChanged; _ws.SqlTargetChanged -= _targetChanged; }
             _ws = M.DbWorkspace;
-            if (_ws != null) _ws.Changed += _wsChanged;
+            if (_ws != null) { _ws.Changed += _wsChanged; _ws.SqlTargetChanged += _targetChanged; }
         }
         if (_ws == null) RenderList(); else RenderWorkspace();
     }
@@ -480,35 +501,314 @@ internal sealed class DatabasePage : PageBase
 
     private UIElement Sql(DbWorkspace ws)
     {
+        HideAutocomplete();
         var box = new TextBox
         {
             Text = ws.Query, PlaceholderText = ws.Conn.Engine.Placeholder(), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             FontFamily = Theme.MonoFont, FontSize = 13, Height = 130, IsSpellCheckEnabled = false
         };
-        box.TextChanged += (_, _) => ws.Query = box.Text;
-        var run = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Enter, Modifiers = Windows.System.VirtualKeyModifiers.Control };
-        run.Invoked += (s, e) => { e.Handled = true; _ = ws.Run(); };
-        box.KeyboardAccelerators.Add(run);
+        box.TextChanged += (_, _) =>
+        {
+            ws.Query = box.Text;
+            if (!ws.UsesSqlTarget) return;
+            RestartAdviceTimer();
+            UpdateAutocomplete(ws, box);
+        };
+        // Jalankan query: F5 (seperti SSMS) atau Ctrl+Enter. ScopeOwner diisi di bawah supaya F5
+        // hanya aktif selama fokus ada di area tab SQL, bukan di tab terminal yang sedang terbuka.
+        var accelerators = new List<Microsoft.UI.Xaml.Input.KeyboardAccelerator>();
+        foreach (var (key, mods) in new[]
+                 {
+                     (Windows.System.VirtualKey.F5, Windows.System.VirtualKeyModifiers.None),
+                     (Windows.System.VirtualKey.Enter, Windows.System.VirtualKeyModifiers.Control),
+                 })
+        {
+            var acc = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = key, Modifiers = mods };
+            acc.Invoked += (s, e) => { e.Handled = true; _ = RunSql(ws); };
+            box.KeyboardAccelerators.Add(acc);
+            accelerators.Add(acc);
+        }
+        box.KeyboardAcceleratorPlacementMode = Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden;
+        // Daftar saran terbuka: Tab memilih, panah menggeser, Esc menutup
+        box.PreviewKeyDown += (_, e) =>
+        {
+            if (_acPopup is not { IsOpen: true } || _acItems.Count == 0) return;
+            switch (e.Key)
+            {
+                case Windows.System.VirtualKey.Tab:
+                    e.Handled = true; _acAccept?.Invoke(_acItems[_acIndex]); break;
+                case Windows.System.VirtualKey.Down:
+                    e.Handled = true; _acIndex = (_acIndex + 1) % _acItems.Count; DrawAutocomplete(); break;
+                case Windows.System.VirtualKey.Up:
+                    e.Handled = true; _acIndex = (_acIndex - 1 + _acItems.Count) % _acItems.Count; DrawAutocomplete(); break;
+                case Windows.System.VirtualKey.Escape:
+                    e.Handled = true; HideAutocomplete(); break;
+            }
+        };
         _sqlBox = box;
         var hist = new DropDownButton { Content = Ui.Row(6, Ui.Icon(G.History, 12), Ui.Text(L.T("Riwayat"), 12.5)), IsEnabled = ws.History.Count > 0 };
         var hf = new MenuFlyout();
         foreach (var h in ws.History)
         {
-            var i = new MenuFlyoutItem { Text = h.Length > 90 ? h[..90] + "…" : h };
-            i.Click += (_, _) => { ws.Query = h; box.Text = h; };
+            var sql = h.Sql.Length > 90 ? h.Sql[..90] + "…" : h.Sql;
+            var i = new MenuFlyoutItem { Text = h.Db != null ? $"[{h.Db}]  {sql}" : sql };
+            i.Click += (_, _) =>
+            {
+                ws.Query = h.Sql; box.Text = h.Sql;
+                if (h.Db != null && ws.UsesSqlTarget) ws.SetSqlTarget(h.Db, true);
+            };
             hf.Items.Add(i);
         }
         hist.Flyout = hf;
-        var runBtn = Ui.Primary(L.T("Jalankan"), G.Play, () => _ = ws.Run());
-        ToolTipService.SetToolTip(runBtn, "Ctrl+Enter");
-        runBtn.IsEnabled = !ws.Running;
+        var runBtn = Ui.Primary(L.T("Jalankan"), G.Play, () => _ = RunSql(ws));
+        ToolTipService.SetToolTip(runBtn, "F5 · Ctrl+Enter");
+        runBtn.IsEnabled = !ws.Running && (!ws.UsesSqlTarget || ws.SqlTarget != null);
+        _runBtn = runBtn;
         UIElement status = ws.Result is { } r
             ? Ui.Row(6, Ui.Text(r.Columns.Length == 0 ? (r.Affected is { } a ? L.T("{} baris terpengaruh", a) : L.T("Selesai")) : (L10n.English ? r.Rows.Length.ToString("N0") + " rows" : L.T("{} baris", r.Rows.Length.ToString("N0"))) + (r.Truncated ? " " + L.T("(dipotong)") : ""), 12.5, FontWeights.Medium),
                 Ui.Text($"· {r.ElapsedMs} ms", 12, fg: Theme.Text2))
             : Ui.Text(L.T("Tulis query lalu tekan Jalankan"), 12, fg: Theme.Text2);
         var bar = Ui.Columns("*,Auto,Auto", 8, status, hist, runBtn);
         UIElement result = ws.Result is { } res ? new ResultGrid(res) : new Border();
-        return Ui.Rows("Auto,Auto,*", 10, box, bar, result);
+        // F5 / Ctrl+Enter berlaku di seluruh area tab SQL (editor, dropdown target, tabel hasil)
+        UIElement Scoped(FrameworkElement panel)
+        {
+            foreach (var a in accelerators) a.ScopeOwner = panel;
+            return panel;
+        }
+        if (!ws.UsesSqlTarget) return Scoped(Ui.Rows("Auto,Auto,*", 10, box, bar, result));
+
+        // SQL Server: target database di atas editor, saran/peringatan, daftar tabel di bawah kursor
+        var target = TargetBar(ws);
+        _targetNotes = Ui.Col(6);
+        _acList = Ui.Col(1);
+        _acList.Padding = new Thickness(4);
+        _acPopup = new Popup
+        {
+            IsLightDismissEnabled = false,
+            Child = new Border
+            {
+                Child = _acList, Background = Theme.Card, BorderBrush = Theme.CardStroke, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10), MinWidth = 320,
+            },
+        };
+        // Popup satu Grid dengan editor, supaya offsetnya dihitung dari pojok kiri atas editor
+        var editorHost = new Grid();
+        editorHost.Children.Add(box);
+        editorHost.Children.Add(_acPopup);
+        UpdateTargetUi();
+        return Scoped(Ui.Rows("Auto,Auto,Auto,Auto,*", 8, target, _targetNotes, editorHost, bar, result));
+    }
+
+    /// <summary>Baris "Database": tombol target (daftarnya bisa dicari) + jumlah tabel & cara pakai saran.</summary>
+    private UIElement TargetBar(DbWorkspace ws)
+    {
+        _dbName = Ui.Text(ws.SqlTarget ?? L.T("Pilih database…"), 12.5);
+        _dbName.TextTrimming = TextTrimming.CharacterEllipsis;
+        var btn = new DropDownButton
+        {
+            Content = Ui.Row(8, Ui.Icon(G.Database, 13, Theme.AccentBrush), _dbName),
+            MinWidth = 200, HorizontalContentAlignment = HorizontalAlignment.Left,
+        };
+        _dbBtn = btn;
+
+        List<string> All() => ws.TargetDatabases.Count > 0 ? ws.TargetDatabases : ws.Databases;
+        var search = Ui.Field(L.T("Cari database…"), width: 280);
+        var list = new ListView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true, MaxHeight = 320, Width = 280 };
+        void Fill(string q) => list.ItemsSource = All().Where(d => q.Length == 0 || d.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        search.TextChanged += (_, _) => Fill(search.Text.Trim());
+        var flyout = new Flyout { Content = Ui.Col(8, search, list), Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        list.ItemClick += (_, e) =>
+        {
+            if (e.ClickedItem is not string db) return;
+            ws.SetSqlTarget(db, true);
+            flyout.Hide();
+            _sqlBox?.Focus(FocusState.Programmatic);
+        };
+        flyout.Opened += (_, _) => { search.Text = ""; Fill(""); search.Focus(FocusState.Programmatic); };
+        btn.Flyout = flyout;
+
+        _catalogRing = new ProgressRing { Width = 14, Height = 14 };
+        ToolTipService.SetToolTip(_catalogRing, L.T("Memuat daftar tabel semua database…"));
+        _hint = Ui.Text("", 11.5, fg: Theme.Text2);
+        _hint.TextTrimming = TextTrimming.CharacterEllipsis;
+        _targetMode = Ui.Text("", 11.5, fg: Theme.Text3);
+        _autoBtn = Ui.Plain(Ui.Text(L.T("Kembali ke otomatis"), 12, fg: Theme.AccentBrush), ws.ClearManualTarget, new Thickness(4));
+        ToolTipService.SetToolTip(_autoBtn, L.T("Target boleh dipindah lagi berdasarkan tabel di query"));
+        return Ui.Row(10, Ui.Text("Database", 12.5, FontWeights.SemiBold), btn, _catalogRing, _hint, _targetMode, _autoBtn);
+    }
+
+    /// <summary>Perbarui dropdown, status, saran, dan tombol Jalankan sesuai target terbaru.</summary>
+    private void UpdateTargetUi()
+    {
+        if (_ws is not { } ws || !ws.UsesSqlTarget || ws.CurrentTab != DbWorkspace.Tab.Sql || _dbBtn == null || _targetNotes == null) return;
+        if (_dbName != null) _dbName.Text = ws.SqlTarget ?? L.T("Pilih database…");
+        if (_hint != null)
+        {
+            var tables = ws.TargetTables().Length;
+            _hint.Text = ws.SqlTarget == null ? ""
+                : tables > 0 ? L.T("{} tabel · ketik sebagian nama tabel untuk saran (Tab untuk pilih)", tables.ToString("N0", new CultureInfo(L10n.English ? "en-US" : "id-ID")))
+                : ws.CatalogLoading ? L.T("memuat daftar tabel…") : "";
+        }
+        if (_catalogRing != null) { _catalogRing.IsActive = ws.CatalogLoading; _catalogRing.Visibility = ws.CatalogLoading ? Visibility.Visible : Visibility.Collapsed; }
+        if (_targetMode != null) _targetMode.Text = ws.SqlTarget == null ? "" : ws.SqlTargetManual ? L.T("dipilih manual") : L.T("otomatis");
+        if (_autoBtn != null) _autoBtn.Visibility = ws.SqlTargetManual ? Visibility.Visible : Visibility.Collapsed;
+        if (_runBtn != null)
+        {
+            _runBtn.IsEnabled = !ws.Running && ws.SqlTarget != null;
+            ToolTipService.SetToolTip(_runBtn, ws.SqlTarget == null ? L.T("Pilih database target dulu") : "F5 · Ctrl+Enter");
+        }
+
+        _targetNotes.Children.Clear();
+        InfoBar Note(string msg, InfoBarSeverity sev) => new() { Message = msg, Severity = sev, IsOpen = true, IsClosable = false };
+        if (ws.TargetNotice is { } n) _targetNotes.Children.Add(Note(n, InfoBarSeverity.Informational));
+        switch (ws.Advice)
+        {
+            case { Action: SqlTargetAction.Suggest, Database: { } db } a:
+            {
+                var note = Note(a.IsWrite
+                    ? L.T("Tabel {} ada di database {}. Query ini mengubah data, jadi target tidak dipindah otomatis.", a.Table, db)
+                    : L.T("Tabel {} tidak ada di {}, tapi ada di {}.", a.Table, ws.SqlTarget ?? "—", db), InfoBarSeverity.Warning);
+                note.ActionButton = new Button { Content = L.T("Pakai {}", db) }.With(b => b.Click += (_, _) => ws.SetSqlTarget(db, true));
+                _targetNotes.Children.Add(note);
+                break;
+            }
+            case { Action: SqlTargetAction.Choose } a:
+            {
+                var note = Note(L.T("Tabel {} ada di beberapa database. Pilih target:", a.Table), a.IsWrite ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
+                var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 0, 0, 8) };
+                foreach (var c in a.Candidates.Take(8))
+                    choices.Children.Add(new Button { Content = c }.With(b => b.Click += (_, _) => ws.SetSqlTarget(c, true)));
+                if (a.Candidates.Length > 8) choices.Children.Add(Ui.Text(L.T("+{} lainnya — pilih lewat dropdown", a.Candidates.Length - 8), 11.5, fg: Theme.Text2).With(t => t.VerticalAlignment = VerticalAlignment.Center));
+                note.Content = choices;
+                _targetNotes.Children.Add(note);
+                break;
+            }
+            case { Action: SqlTargetAction.Explicit, Database: { } db } when !db.Equals(ws.SqlTarget, StringComparison.OrdinalIgnoreCase):
+                _targetNotes.Children.Add(Note(L.T("Query menyebut database {} sendiri, jadi yang tertulis di query yang diikuti.", db), InfoBarSeverity.Informational));
+                break;
+        }
+        if (ws.SqlTarget == null) _targetNotes.Children.Add(Note(L.T("Pilih database target sebelum menjalankan query."), InfoBarSeverity.Warning));
+        _targetNotes.Visibility = _targetNotes.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Deteksi target dari isi query setelah user berhenti mengetik sebentar.</summary>
+    private void RestartAdviceTimer()
+    {
+        if (_adviceTimer == null)
+        {
+            _adviceTimer = DispatcherQueue.CreateTimer();
+            _adviceTimer.Interval = TimeSpan.FromMilliseconds(450);
+            _adviceTimer.IsRepeating = false;
+            _adviceTimer.Tick += (_, _) => _ws?.UpdateAdvice();
+        }
+        _adviceTimer.Stop();
+        _adviceTimer.Start();
+    }
+
+    /// <summary>Jalankan query tab SQL. SQL Server: deteksi target terbaru, lalu konfirmasi untuk query yang mengubah data.</summary>
+    private async Task RunSql(DbWorkspace ws)
+    {
+        if (ws.Running) return;
+        if (ws.UsesSqlTarget)
+        {
+            _adviceTimer?.Stop();
+            ws.UpdateAdvice();
+            if (ws.SqlTarget is not { } db) return;
+            if (ws.Advice is { IsWrite: true } adv)
+            {
+                var shown = adv is { Action: SqlTargetAction.Explicit, Database: { } q } && !q.Equals(db, StringComparison.OrdinalIgnoreCase)
+                    ? L.T("{} (ditulis di query)", q) : db;
+                var ok = await Ui.Confirm(L.T("Jalankan query yang mengubah data?"),
+                    L.T("Koneksi: {}\nDatabase: {}\n\nQuery ini bisa mengubah atau menghapus data. Pastikan targetnya benar.", ws.Conn.Title(), shown),
+                    L.T("Jalankan"));
+                if (!ok) return;
+            }
+        }
+        await ws.Run();
+    }
+
+    /// <summary>Saran nama tabel dari database target, tampil sebagai daftar tepat di bawah kursor.</summary>
+    private void UpdateAutocomplete(DbWorkspace ws, TextBox box)
+    {
+        if (_acPopup == null || _acList == null) return;
+        var text = box.Text;
+        var caret = Math.Min(box.SelectionStart, text.Length);
+        var start = caret;
+        while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] is '_' or '#' or '$')) start--;
+        var word = text[start..caret];
+        if (word.Length < 2) { HideAutocomplete(); return; }
+        var matches = ws.TargetTables().Where(t => t.Name.StartsWith(word, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(t => t.Name.Length).ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase).Take(10).ToList();
+        if (matches.Count == 0 || (matches.Count == 1 && matches[0].Name.Equals(word, StringComparison.OrdinalIgnoreCase))) { HideAutocomplete(); return; }
+
+        // Schema selain dbo ikut disisipkan, kecuali user sudah menulis "schema."
+        var afterDot = start > 0 && text[start - 1] == '.';
+        _acItems = matches;
+        _acIndex = 0;
+        _acAccept = t =>
+        {
+            var insert = afterDot || t.Schema is "" or "dbo" ? t.Name : $"{t.Schema}.{t.Name}";
+            box.Text = text[..start] + insert + text[caret..];
+            box.SelectionStart = start + insert.Length;
+            HideAutocomplete();
+            box.Focus(FocusState.Programmatic);
+        };
+        DrawAutocomplete();
+
+        // Editor pakai font monospace, jadi posisi kursor bisa dihitung dari jumlah karakter
+        var (w, h) = MonoMetrics(box);
+        var cols = Math.Max(10, (int)((box.ActualWidth - 18) / w));
+        int row = 0, col = 0;
+        for (var i = 0; i < start; i++)
+        {
+            if (text[i] == '\n') { row++; col = 0; }
+            else if (++col >= cols) { row++; col = 0; }
+        }
+        _acPopup.HorizontalOffset = Math.Max(0, Math.Min(col * w + 10, Math.Max(0, box.ActualWidth - 320)));
+        _acPopup.VerticalOffset = (row + 1) * h + 12;
+        _acPopup.IsOpen = true;
+    }
+
+    /// <summary>Gambar ulang isi daftar saran (dipakai lagi saat panah atas/bawah menggeser pilihan).</summary>
+    private void DrawAutocomplete()
+    {
+        if (_acList == null) return;
+        _acList.Children.Clear();
+        for (var i = 0; i < _acItems.Count; i++)
+        {
+            var t = _acItems[i];
+            var sel = i == _acIndex;
+            var name = t.Schema is "" or "dbo" ? t.Name : $"{t.Schema}.{t.Name}";
+            var mark = new Border { Width = 3, CornerRadius = new CornerRadius(2), Background = sel ? Theme.AccentBrush : null };
+            var rows = Ui.Text(t.RowsText() ?? "", 11.5, fg: Theme.Text3);
+            rows.HorizontalAlignment = HorizontalAlignment.Right;
+            var line = Ui.Columns("3,Auto,*,Auto", 8, mark,
+                Ui.Icon(G.Table, 12, sel ? Theme.AccentBrush : Theme.Text3),
+                Ui.Text(name, 12.5, fg: Theme.Text, mono: true).With(x => x.TextTrimming = TextTrimming.CharacterEllipsis),
+                rows);
+            var item = Ui.Plain(line, () => _acAccept?.Invoke(t), new Thickness(8, 5, 10, 5));
+            if (sel) item.Background = Theme.Ink(0.08);
+            _acList.Children.Add(item);
+        }
+    }
+
+    private void HideAutocomplete()
+    {
+        if (_acPopup != null) _acPopup.IsOpen = false;
+        _acItems = [];
+        _acAccept = null;
+    }
+
+    /// <summary>Lebar & tinggi satu karakter di editor, diukur sekali.</summary>
+    private (double W, double H) MonoMetrics(TextBox box)
+    {
+        if (_mono.W > 0) return _mono;
+        var probe = new TextBlock { Text = new string('0', 10), FontFamily = Theme.MonoFont, FontSize = box.FontSize };
+        probe.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        var w = probe.DesiredSize.Width / 10;
+        _mono = (w > 1 ? w : box.FontSize * 0.6, Math.Max(probe.DesiredSize.Height, box.FontSize * 1.35));
+        return _mono;
     }
 
     private UIElement ServerOverview(DbWorkspace ws)
