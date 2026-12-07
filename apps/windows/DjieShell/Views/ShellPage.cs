@@ -322,18 +322,12 @@ internal sealed class ShellPage : Grid
                 right.Children.Add(sn);
             }
         }
-        // Terminal lokal: klik = shell bawaan, panah = pilih shell (pilihan diingat)
+        // Tab baru: klik "+" atau panahnya = menu host tersimpan (bisa dicari) + shell lokal
         var add = new SplitButton { Content = Ui.Icon(G.Add, 12), Padding = new Thickness(8, 4, 8, 4), Height = 30 };
-        add.Click += (_, _) => M.OpenLocalTerminal();
-        var addMenu = new MenuFlyout();
-        foreach (var sh in LocalShell.Available)
-        {
-            var it = new MenuFlyoutItem { Text = sh.Name + (sh.Id == LocalShell.Default.Id ? L.T("  (bawaan)") : "") };
-            it.Click += (_, _) => { Settings.Set(Settings.LocalShell, sh.Id); M.OpenLocalTerminal(sh); };
-            addMenu.Items.Add(it);
-        }
+        var addMenu = NewTabFlyout();
         add.Flyout = addMenu;
-        ToolTipService.SetToolTip(add, L.T("Terminal lokal — {} (Ctrl+Shift+T)", LocalShell.Default.Name));
+        add.Click += (_, _) => addMenu.ShowAt(add);
+        ToolTipService.SetToolTip(add, L.T("Tab baru — pilih host atau shell lokal (terminal lokal: Ctrl+Shift+T)"));
         var tabsAndAdd = Ui.Columns("Auto,Auto", 6, tabScroll, add);
         tabsAndAdd.HorizontalAlignment = HorizontalAlignment.Left;
         var strip = Ui.Columns("Auto,*,Auto", 6, home, tabsAndAdd, right);
@@ -383,6 +377,83 @@ internal sealed class ShellPage : Grid
         Item("Tutup", () => M.Close(s));
         chip.ContextFlyout = menu;
         return chip;
+    }
+
+    /// <summary>Menu tombol "+": host tersimpan (kotak cari + daftar yang bisa di-scroll), lalu shell lokal.</summary>
+    private Flyout NewTabFlyout()
+    {
+        var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        TextBlock Header(string t) => Ui.Text(t, 11, FontWeights.SemiBold, Theme.Text3).With(x => x.Margin = new Thickness(4, 2, 0, 0));
+        Button Entry(UIElement content, Action a) => Ui.Plain(content, () => { flyout.Hide(); a(); });
+
+        TextBox? search = null;
+        // Dibangun saat dibuka supaya host yang baru ditambah langsung muncul
+        void Build()
+        {
+            var body = Ui.Col(6, Header(L.T("Hosts")));
+            body.Width = 300;
+            if (M.Hosts.Length == 0)
+            {
+                body.Children.Add(Ui.Secondary(L.T("Belum ada host"), 12.5).With(t => t.Margin = new Thickness(4, 0, 0, 0)));
+                body.Children.Add(Entry(Ui.Row(8, Ui.Icon(G.Add, 12, Theme.AccentBrush), Ui.Text(L.T("Tambah host"), 12.5, fg: Theme.AccentBrush)),
+                    () => { M.Navigate(Section.Hosts); M.Edit(HostExt.Blank()); }));
+            }
+            else
+            {
+                var box = Ui.Field(L.T("Cari host…"));
+                search = box;
+                var list = new ListView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true, MaxHeight = 300 };
+                var empty = Ui.Secondary("", 12).With(t => t.Margin = new Thickness(4, 0, 0, 0));
+                var shown = M.Hosts;
+                void Fill(string q)
+                {
+                    shown = HostsPage.Filter(M.Hosts, q);
+                    list.Items.Clear();
+                    foreach (var h in shown)
+                    {
+                        var dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = Theme.Brush(h.Color), VerticalAlignment = VerticalAlignment.Center };
+                        var name = Ui.Text(h.Title(), 12.5, FontWeights.Medium).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis);
+                        var addr = Ui.Text(h.DisplayAddress(M.HideAddresses), 11, fg: Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis);
+                        list.Items.Add(Ui.Columns("Auto,*", 9, dot, Ui.Col(1, name, addr)).With(g => g.Tag = h.Id));
+                    }
+                    empty.Text = shown.Length == 0 ? L.T("Tidak ada host yang cocok dengan “{}”", q) : "";
+                    empty.Visibility = shown.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                }
+                void Open(string id) { flyout.Hide(); M.Connect([id]); }
+                box.TextChanged += (_, _) => Fill(box.Text.Trim());
+                // Enter di kotak cari: buka host pertama yang cocok
+                box.KeyDown += (_, e) =>
+                {
+                    if (e.Key != Windows.System.VirtualKey.Enter || shown.Length == 0) return;
+                    e.Handled = true;
+                    Open(shown[0].Id);
+                };
+                list.ItemClick += (_, e) => { if (e.ClickedItem is FrameworkElement { Tag: string id }) Open(id); };
+                Fill("");
+                body.Children.Add(box);
+                body.Children.Add(list);
+                body.Children.Add(empty);
+            }
+
+            body.Children.Add(new Border { Height = 1, Background = Theme.Ink(0.08), Margin = new Thickness(0, 2, 0, 2) });
+            body.Children.Add(Header(L.T("Shell lokal")));
+            foreach (var sh in LocalShell.Available)
+            {
+                var name = sh.Id == "cmd" ? "Command Prompt (CMD)" : sh.Name;
+                var label = Ui.Row(8, Ui.Icon(G.Terminal, 12, Theme.Text2), Ui.Text(name, 12.5),
+                    sh.Id == LocalShell.Default.Id ? Ui.Text(L.T("  (bawaan)").Trim(), 11, fg: Theme.Text3) : null);
+                ToolTipService.SetToolTip(label, sh.Path);
+                body.Children.Add(Entry(label, () => { Settings.Set(Settings.LocalShell, sh.Id); M.OpenLocalTerminal(sh); }));
+            }
+
+            flyout.Content = body;
+        }
+        flyout.Opening += (_, _) => { search = null; Build(); };
+        flyout.Opened += (_, _) =>
+        {
+            search?.Focus(FocusState.Programmatic);
+        };
+        return flyout;
     }
 
     /// <summary>Menu Split: duplikat tab, gabung tab lain, atau host baru.</summary>

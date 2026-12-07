@@ -26,6 +26,8 @@ internal sealed class ServerTile
     public bool Running => _cts != null;
 
     private readonly DispatcherQueue _dq = DispatcherQueue.GetForCurrentThread();
+    /// <summary>Batas koneksi SSH yang dibuka bersamaan — ratusan host (mis. impor MobaXterm) tidak menyerbu jaringan & core sekaligus.</summary>
+    private static readonly SemaphoreSlim ConnectGate = new(8);
     private readonly Action _changed;
     private CancellationTokenSource? _cts;
     private ServerMonitor? _monitor;
@@ -51,13 +53,19 @@ internal sealed class ServerTile
                 try
                 {
                     if (target == null) throw new CoreException.NotFound();
-                    var m = await ServerMonitor.Connect(target);
-                    if (cts.IsCancellationRequested) { await m.Close(); return; }
-                    _monitor = m;
-                    if (Info == null)
+                    ServerMonitor m;
+                    await ConnectGate.WaitAsync(cts.Token);
+                    try
                     {
-                        try { var info = await m.Info(); Post(cts, () => Info = info); } catch { }
+                        m = await ServerMonitor.Connect(target);
+                        if (cts.IsCancellationRequested) { await m.Close(); return; }
+                        _monitor = m;
+                        if (Info == null)
+                        {
+                            try { var info = await m.Info(); Post(cts, () => Info = info); } catch { }
+                        }
                     }
+                    finally { ConnectGate.Release(); }
                     while (!cts.IsCancellationRequested)
                     {
                         var s = await m.Sample();
@@ -188,12 +196,40 @@ internal sealed class DashboardModel
         get => Settings.Bool(Settings.DashboardAlerts, false);
         set => Settings.Set(Settings.DashboardAlerts, value);
     }
+    /// <summary>Pantau status server (koneksi SSH ke tiap host). Bawaan: aktif, kecuali host lebih dari
+    /// <see cref="ManyHosts"/> dan pengguna belum pernah memilih — agar impor besar tidak langsung membuka ratusan koneksi.</summary>
+    public bool Monitoring
+    {
+        get => Settings.Bool(Settings.DashboardMonitor, _app.Hosts.Length <= ManyHosts);
+        set => Settings.Set(Settings.DashboardMonitor, value);
+    }
+    public const int ManyHosts = 50;
     public string Query { get; set; } = "";
 
     private readonly AppModel _app;
+    private readonly DispatcherQueue _dq = DispatcherQueue.GetForCurrentThread();
+    private readonly HashSet<string> _dirty = [];
+    private bool _flushScheduled;
     public DashboardModel(AppModel app) { _app = app; }
 
     private void Raise() => _app.Raise("dashboard");
+
+    /// <summary>Kartu yang berubah sejak tampilan terakhir diperbarui.</summary>
+    public HashSet<string> TakeDirty() { var d = _dirty.ToHashSet(); _dirty.Clear(); return d; }
+
+    /// <summary>Perubahan dari tiap server dikumpulkan lalu dikirim paling sering ~1x per detik,
+    /// bukan sekali per sampel per server (100+ server = puluhan render per detik → Not Responding).</summary>
+    private void TileChanged(string id)
+    {
+        _dirty.Add(id);
+        if (_flushScheduled) return;
+        _flushScheduled = true;
+        var timer = _dq.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(900);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => { _flushScheduled = false; Raise(); };
+        timer.Start();
+    }
 
     /// <summary>Sambungkan semua host (host baru ikut, yang dihapus dilepas).</summary>
     public void Start()
@@ -205,7 +241,8 @@ internal sealed class DashboardModel
         {
             if (!Tiles.TryGetValue(h.Id, out var t))
             {
-                t = new ServerTile(h, Raise) { OnAlert = (title, body, key) => { if (Alerts) Notifier.Send(title, body, key); } };
+                var id = h.Id;
+                t = new ServerTile(h, () => TileChanged(id)) { OnAlert = (title, body, key) => { if (Alerts) Notifier.Send(title, body, key); } };
                 Tiles[h.Id] = t;
             }
             else if (!t.Host.Equals(h))
@@ -213,9 +250,10 @@ internal sealed class DashboardModel
                 var o = t.Host;
                 var reconnect = o.Hostname != h.Hostname || o.Port != h.Port || o.Username != h.Username || o.Auth != h.Auth || o.KeyId != h.KeyId || o.Password != h.Password;
                 t.Host = h;
-                if (reconnect) { t.Info = null; t.Restart(_app.SshTarget(h.Id)); continue; }
+                if (reconnect && Monitoring) { t.Info = null; t.Restart(_app.SshTarget(h.Id)); continue; }
+                if (reconnect) t.Info = null;
             }
-            t.Start(_app.SshTarget(h.Id));
+            if (Monitoring) t.Start(_app.SshTarget(h.Id));
         }
     }
 
@@ -234,6 +272,7 @@ internal sealed class DashboardModel
     public void Toggle(string id)
     {
         if (!Selection.Remove(id)) Selection.Add(id);
+        _dirty.Add(id);
         Raise();
     }
 
@@ -243,7 +282,7 @@ internal sealed class DashboardModel
         {
             var q = Query.Trim();
             return _app.Hosts.Select(h => Tiles.GetValueOrDefault(h.Id)).OfType<ServerTile>()
-                .Where(t => Current switch
+                .Where(t => (Monitoring ? Current : Filter.All) switch
                 {
                     Filter.Attention => t.NeedsAttention || t.Health == ServerTile.Level.Warn,
                     Filter.Offline => t.State == ServerTile.Status.Offline,

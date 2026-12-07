@@ -64,11 +64,14 @@ internal sealed class HostsPage : PageBase
         }
     }
 
-    private Host[] Filtered()
+    private Host[] Filtered() => Filter(M.Hosts, _query);
+
+    /// <summary>Host yang cocok dengan kata cari (label, alamat, user, grup, tag). Dipakai juga menu tab baru.</summary>
+    public static Host[] Filter(Host[] hosts, string query)
     {
-        var q = _query.Trim().ToLowerInvariant();
-        if (q.Length == 0) return M.Hosts;
-        return M.Hosts.Where(h => new[] { h.Label, h.Hostname, h.Username, h.Group ?? "" }.Concat(h.Tags).Any(s => s.ToLowerInvariant().Contains(q))).ToArray();
+        var q = query.Trim().ToLowerInvariant();
+        if (q.Length == 0) return hosts;
+        return hosts.Where(h => new[] { h.Label, h.Hostname, h.Username, h.Group ?? "" }.Concat(h.Tags).Any(s => s.ToLowerInvariant().Contains(q))).ToArray();
     }
 
     protected override void OnModelChanged(string what)
