@@ -21,6 +21,10 @@ internal sealed class DashboardPage : PageBase
     private readonly Grid _bar = new() { VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 18) };
     private readonly StackPanel _body;
     private int _columns = 3;
+    private readonly StackPanel _notice = Ui.Col(0);
+    /// <summary>Wadah tiap kartu (per host) — saat ada sampel baru cukup isi wadahnya yang diganti, bukan seluruh grid.</summary>
+    private readonly Dictionary<string, Border> _slots = [];
+    private string _layoutKey = "";
 
     public DashboardPage() : base("dashboard", "data")
     {
@@ -29,7 +33,7 @@ internal sealed class DashboardPage : PageBase
         var search = Ui.Search(L.T("Cari server, OS, grup…"), D.Query, q => { D.Query = q; RenderGrid(); }, 240);
         search.HorizontalAlignment = HorizontalAlignment.Right;
         _filters = Ui.Columns("Auto,*", 12, new Border(), search);
-        _body = Ui.Col(20, header, _summary, _filters, _grid);
+        _body = Ui.Col(20, header, _notice, _summary, _filters, _grid);
         var scroll = Ui.Scroll(_body);
         Children.Add(scroll);
         Children.Add(_bar);
@@ -45,21 +49,54 @@ internal sealed class DashboardPage : PageBase
 
     protected override void OnModelChanged(string what)
     {
-        if (what == "data") D.Start();
-        Render();
+        if (what == "data") { D.Start(); Render(); return; }
+        Update();
     }
+
+    /// <summary>Pembaruan ringan: susunan kartu sama → hanya kartu yang berubah digambar ulang.</summary>
+    private void Update()
+    {
+        var dirty = D.TakeDirty();
+        var tiles = D.Ordered;
+        if (LayoutKey(tiles) != _layoutKey) { Render(); return; }
+        RenderHeader();
+        foreach (var t in tiles)
+            if (dirty.Contains(t.Id) && _slots.TryGetValue(t.Id, out var slot)) slot.Child = Card(t);
+        RenderBar();
+    }
+
+    private string LayoutKey(List<ServerTile> tiles) => $"{_columns}|{D.Monitoring}|{M.Hosts.Length}|" + string.Join(",", tiles.Select(t => t.Id));
 
     protected override void Render()
     {
+        D.TakeDirty();
+        RenderHeader();
+        var seg = Ui.Segmented([L.T("Semua"), L.T("Perlu perhatian"), L.T("Offline")], (int)D.Current, i => { D.Current = (DashboardModel.Filter)i; Render(); });
+        seg.Width = 330;
+        seg.Visibility = D.Monitoring ? Visibility.Visible : Visibility.Collapsed;
+        _filters.Children[0] = seg;
+        RenderGrid();
+        RenderBar();
+    }
+
+    private void RenderHeader()
+    {
         _actions.Children.Clear();
-        if (D.Tiles.Values.Any(t => t.State == ServerTile.Status.Offline))
-            _actions.Children.Add(Ui.IconBtn(G.Refresh, L.T("Coba lagi semua server yang offline"), D.RetryOffline));
+        var mon = D.Monitoring;
+        var eye = Ui.Secondary(mon ? L.T("Pantau status") : L.T("Status tidak dipantau"), mon ? "\uE890" : "\uED1A",
+            () => M.SetDashboardMonitoring(!mon), mon ? Theme.Brush(Theme.Accent) : null);
+        ToolTipService.SetToolTip(eye, mon
+            ? L.T("Dashboard tersambung ke tiap server untuk menampilkan CPU, RAM, disk & uptime. Klik untuk mematikan (disarankan bila server sangat banyak).")
+            : L.T("Pemantauan mati: Dashboard tidak menyambung ke server. Klik untuk menyalakan."));
+        _actions.Children.Add(eye);
+        if (mon && D.Tiles.Values.Any(t => t.State == ServerTile.Status.Offline))
+            _actions.Children.Insert(0, Ui.IconBtn(G.Refresh, L.T("Coba lagi semua server yang offline"), D.RetryOffline));
         var bell = Ui.Secondary(D.Alerts ? L.T("Notifikasi aktif") : L.T("Notifikasi"), D.Alerts ? "\uEA8F" : "\uE7ED", () => M.SetDashboardAlerts(!D.Alerts),
             D.Alerts ? Theme.Brush(Theme.Accent) : null);
         ToolTipService.SetToolTip(bell, D.Alerts
             ? L.T("Dashboard terus memantau di latar belakang dan memberi notifikasi saat server mati atau CPU/RAM/disk di atas 90%. Klik untuk mematikan.")
             : L.T("Nyalakan notifikasi: pantau terus di latar belakang, beri tahu saat server mati atau CPU/RAM/disk di atas 90%"));
-        _actions.Children.Add(bell);
+        if (mon) _actions.Children.Add(bell);
         if (M.Hosts.Length > 0)
         {
             var run = Ui.Primary(L.T("Jalankan perintah"), G.Play, () => new RunManyDialog(M.NewRunMany(D.SelectedIds)).Show());
@@ -68,19 +105,28 @@ internal sealed class DashboardPage : PageBase
         }
 
         var empty = M.Hosts.Length == 0;
-        _summary.Visibility = _filters.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        _filters.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        _summary.Visibility = empty || !mon ? Visibility.Collapsed : Visibility.Visible;
         _summary.Children.Clear();
-        if (!empty) _summary.Children.Add(Summary());
-        var seg = Ui.Segmented([L.T("Semua"), L.T("Perlu perhatian"), L.T("Offline")], (int)D.Current, i => { D.Current = (DashboardModel.Filter)i; Render(); });
-        seg.Width = 330;
-        _filters.Children[0] = seg;
-        RenderGrid();
-        RenderBar();
+        if (!empty && mon) _summary.Children.Add(Summary());
+
+        _notice.Children.Clear();
+        if (!mon && !empty)
+        {
+            var on = Ui.Secondary(L.T("Nyalakan"), "\uE890", () => M.SetDashboardMonitoring(true));
+            var text = Ui.Text(M.Hosts.Length > DashboardModel.ManyHosts
+                ? L.T("Status server tidak dipantau — ada {} server, pemantauan dimatikan agar aplikasi tetap ringan. Buka terminal atau SFTP langsung dari kartu.", M.Hosts.Length)
+                : L.T("Status server tidak dipantau. Buka terminal atau SFTP langsung dari kartu."), 12.5, fg: Theme.Text2, wrap: true)
+                .With(t => t.VerticalAlignment = VerticalAlignment.Center);
+            _notice.Children.Add(Ui.Card(Ui.Columns("Auto,*,Auto", 12, Ui.Icon("\uE946", 14, Theme.Brush(Theme.Accent)), text, on), 12));
+        }
     }
 
     private void RenderGrid()
     {
         _grid.Children.Clear();
+        _slots.Clear();
+        _layoutKey = "";
         if (M.Hosts.Length == 0)
         {
             _grid.Children.Add(Ui.EmptyState(G.Gauge, L.T("Belum ada server"),
@@ -88,6 +134,7 @@ internal sealed class DashboardPage : PageBase
             return;
         }
         var tiles = D.Ordered;
+        _layoutKey = LayoutKey(tiles);
         if (tiles.Count == 0)
         {
             _grid.Children.Add(Ui.Secondary(D.Current == DashboardModel.Filter.All ? L.T("Tidak ada server yang cocok.") : L.T("Semua server sehat 🎉"))
@@ -97,7 +144,7 @@ internal sealed class DashboardPage : PageBase
         for (int i = 0; i < tiles.Count; i += _columns)
         {
             var spec = string.Join(",", Enumerable.Repeat("*", _columns));
-            var row = Ui.Columns(spec, 14, tiles.Skip(i).Take(_columns).Select(Card).ToArray());
+            var row = Ui.Columns(spec, 14, tiles.Skip(i).Take(_columns).Select(t => _slots[t.Id] = new Border { Child = Card(t) }).ToArray());
             _grid.Children.Add(row);
         }
     }
@@ -143,15 +190,19 @@ internal sealed class DashboardPage : PageBase
         };
         var pick = Ui.Plain(avatar, () => D.Toggle(t.Id), new Thickness(0));
         ToolTipService.SetToolTip(pick, selected ? L.T("Batal pilih") : L.T("Pilih untuk dibuka bersama (split & broadcast)"));
+        var mon = D.Monitoring;
         var subtitle = t.Info?.Os is { Length: > 0 } os ? os : t.Host.Address();
         var head = Ui.Columns("Auto,*,Auto,Auto,Auto", 8, pick,
             Ui.Col(1, Ui.Text(t.Host.Title(), 13.5, FontWeights.SemiBold).With(x => x.TextTrimming = TextTrimming.CharacterEllipsis),
                 Ui.Text(subtitle, 11.5, fg: Theme.Text2).With(x => x.TextTrimming = TextTrimming.CharacterEllipsis)),
-            Status(t),
+            mon ? Status(t) : new Border(),
             Ui.IconBtn(G.Terminal, L.T("Buka terminal"), () => M.Connect([t.Id]), size: 12),
             Ui.IconBtn(G.Folder, L.T("Buka SFTP"), () => _ = M.OpenSftp(t.Host), size: 12));
 
-        UIElement content = t.State switch
+        UIElement content = !mon
+            ? Ui.Text(string.IsNullOrEmpty(t.Host.Group) ? t.Host.Address() : $"{t.Host.Group} · {t.Host.Address()}", 11.5, fg: Theme.Text2)
+                .With(x => x.TextTrimming = TextTrimming.CharacterEllipsis)
+            : t.State switch
         {
             ServerTile.Status.Offline => Ui.Col(8,
                 Ui.Row(6, Ui.Icon(G.Warning, 13, Theme.Brush(Theme.Red)), Ui.Text(L.T("Tidak bisa dihubungi"), 13, FontWeights.SemiBold, Theme.Brush(Theme.Red))),
@@ -163,12 +214,13 @@ internal sealed class DashboardPage : PageBase
         };
 
         var stroke = selected ? Theme.Brush(Theme.Accent)
+            : !mon ? Theme.CardStroke
             : t.NeedsAttention ? Theme.Brush(Theme.Red, 0.55)
             : t.Health == ServerTile.Level.Warn ? Theme.Brush(Theme.Orange, 0.45) : Theme.CardStroke;
         var card = new Border
         {
             Child = Ui.Col(12, head, content), Padding = new Thickness(14), CornerRadius = new CornerRadius(14), Background = Theme.Card,
-            BorderBrush = stroke, BorderThickness = new Thickness(selected ? 1.5 : 1), MinHeight = 196,
+            BorderBrush = stroke, BorderThickness = new Thickness(selected ? 1.5 : 1), MinHeight = mon ? 196 : 0,
         };
         card.PointerEntered += (_, _) => card.Background = Theme.CardHover;
         card.PointerExited += (_, _) => card.Background = Theme.Card;
@@ -178,7 +230,7 @@ internal sealed class DashboardPage : PageBase
         Item(L.T("Buka SFTP"), () => _ = M.OpenSftp(t.Host));
         menu.Items.Add(new MenuFlyoutSeparator());
         Item(selected ? L.T("Batal pilih") : L.T("Pilih"), () => D.Toggle(t.Id));
-        Item(L.T("Sambung ulang"), () => D.Retry(t));
+        if (mon) Item(L.T("Sambung ulang"), () => D.Retry(t));
         card.ContextFlyout = menu;
         return card;
     }

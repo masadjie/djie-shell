@@ -537,8 +537,22 @@ internal sealed class AppModel
             return;
         }
         Dashboard.Alerts = on;
-        if (on) { Dashboard.Start(); Flash(L.T("Notifikasi aktif — Dashboard memantau semua server di latar belakang")); }
+        if (on) { Dashboard.Monitoring = true; Dashboard.Start(); Flash(L.T("Notifikasi aktif — Dashboard memantau semua server di latar belakang")); }
         else if (Section != Section.Dashboard || ActiveSessionId != null) Dashboard.Stop();
+        Raise("dashboard");
+    }
+
+    /// <summary>Nyalakan / matikan pemantauan status server di Dashboard (mematikan juga notifikasinya).</summary>
+    public void SetDashboardMonitoring(bool on)
+    {
+        Dashboard.Monitoring = on;
+        if (on) { Dashboard.Start(); Flash(L.T("Status server dipantau lagi")); }
+        else
+        {
+            Dashboard.Alerts = false;
+            Dashboard.Stop();
+            Flash(L.T("Pemantauan status server dimatikan"));
+        }
         Raise("dashboard");
     }
 
