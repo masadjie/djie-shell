@@ -1244,6 +1244,13 @@ extension Host {
     func displayAddress(hidden: Bool) -> String {
         hidden ? "\(username)@••••••••" : address
     }
+
+    /// Cocok dengan kata cari (label, alamat, user, grup, tag). Dipakai daftar Hosts dan menu tab baru.
+    func matches(_ query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return true }
+        return ([label, hostname, username, group ?? ""] + tags).contains { $0.lowercased().contains(q) }
+    }
 }
 
 extension Host: Identifiable {}

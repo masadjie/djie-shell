@@ -1,5 +1,8 @@
 //! Jendela utama: sidebar + tab (Beranda disematkan, lalu satu tab per sesi terminal).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use adw::prelude::*;
 use gtk::{gio, glib};
 
@@ -261,10 +264,22 @@ fn build_main(ctx: &Ctx) -> gtk::Widget {
     let tab_bar = adw::TabBar::builder().view(&ctx.tabs).autohide(false).expand_tabs(false).build();
     header.set_title_widget(Some(&tab_bar));
 
-    let local_btn = gtk::Button::builder().icon_name("utilities-terminal-symbolic").tooltip_text(tr!("Terminal lokal (Ctrl+Shift+T)")).build();
-    let c = ctx.clone();
-    local_btn.connect_clicked(move |_| terminal::open_local(&c));
-    header.pack_start(&local_btn);
+    // Tab baru: klik "+" atau panahnya = menu host tersimpan (bisa dicari) + terminal lokal
+    let add_btn = adw::SplitButton::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text(tr!("Tab baru — pilih host atau terminal lokal (terminal lokal: Ctrl+Shift+T)"))
+        .dropdown_tooltip(tr!("Pilih host atau terminal lokal"))
+        .build();
+    add_btn.add_css_class("flat");
+    let add_popover = gtk::Popover::new();
+    add_btn.set_popover(Some(&add_popover));
+    {
+        let c = ctx.clone();
+        let pop = add_popover.clone();
+        add_popover.connect_show(move |_| fill_new_tab_popover(&c, &pop));
+    }
+    add_btn.connect_clicked(|b| b.popup());
+    tab_bar.set_end_action_widget(Some(&add_btn));
 
     let snippet_btn = gtk::MenuButton::builder().icon_name("accessories-text-editor-symbolic").tooltip_text(tr!("Jalankan snippet di tab ini")).build();
     let popover = gtk::Popover::new();
@@ -320,6 +335,108 @@ fn build_main(ctx: &Ctx) -> gtk::Widget {
     ctx.window.add_breakpoint(bp);
 
     split.upcast()
+}
+
+/// Isi menu tombol "+": host tersimpan (kotak cari + daftar yang bisa di-scroll), lalu terminal lokal.
+fn fill_new_tab_popover(ctx: &Ctx, popover: &gtk::Popover) {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    root.set_margin_top(6);
+    root.set_margin_bottom(6);
+    root.set_margin_start(6);
+    root.set_margin_end(6);
+    root.set_width_request(320);
+    let heading = |t: &str| {
+        let l = gtk::Label::new(Some(t));
+        l.set_xalign(0.0);
+        l.add_css_class("caption-heading");
+        l.add_css_class("dim-label");
+        l
+    };
+    let entry = |icon: &str, label: &str| {
+        let b = gtk::Button::builder().child(&adw::ButtonContent::builder().icon_name(icon).label(label).halign(gtk::Align::Start).build()).build();
+        b.add_css_class("flat");
+        b
+    };
+    root.append(&heading(&tr!("Hosts")));
+    let all = ctx.hosts();
+    if all.is_empty() {
+        let empty = gtk::Label::new(Some(&tr!("Belum ada host")));
+        empty.set_xalign(0.0);
+        empty.add_css_class("djie-muted");
+        root.append(&empty);
+        let add = entry("list-add-symbolic", &tr!("Tambah host"));
+        let (c, pop) = (ctx.clone(), popover.clone());
+        add.connect_clicked(move |_| {
+            pop.popdown();
+            c.show_page("hosts");
+            crate::editor::open(&c, None);
+        });
+        root.append(&add);
+    } else {
+        let search = gtk::SearchEntry::builder().placeholder_text(tr!("Cari host…")).build();
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        let scroll = gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(300).build();
+        let empty = gtk::Label::new(None);
+        empty.set_xalign(0.0);
+        empty.set_wrap(true);
+        empty.add_css_class("djie-muted");
+        let hidden = ctx.hide_addresses.get();
+        let shown: Rc<RefCell<Vec<djie_core::Host>>> = Rc::default();
+        let fill = {
+            let (c, pop, list, scroll, empty, shown) = (ctx.clone(), popover.clone(), list.clone(), scroll.clone(), empty.clone(), shown.clone());
+            move |q: &str| {
+                list.remove_all();
+                let found: Vec<_> = all.iter().filter(|h| hosts::matches(h, q)).cloned().collect();
+                for h in &found {
+                    let row = adw::ActionRow::builder()
+                        .title(glib::markup_escape_text(&crate::ctx::host_title(h)))
+                        .subtitle(glib::markup_escape_text(&crate::ctx::host_address(h, hidden)))
+                        .activatable(true)
+                        .build();
+                    let (c, pop, h) = (c.clone(), pop.clone(), h.clone());
+                    row.connect_activated(move |_| {
+                        pop.popdown();
+                        terminal::open_host(&c, &h, None);
+                    });
+                    list.append(&row);
+                }
+                scroll.set_visible(!found.is_empty());
+                empty.set_visible(found.is_empty());
+                empty.set_label(&tr!("Tidak ada host yang cocok dengan “{}”", q));
+                *shown.borrow_mut() = found;
+            }
+        };
+        fill("");
+        search.connect_search_changed(move |e| fill(e.text().trim()));
+        // Enter di kotak cari: buka host pertama yang cocok
+        let (c, pop) = (ctx.clone(), popover.clone());
+        search.connect_activate(move |_| {
+            let first = shown.borrow().first().cloned();
+            if let Some(h) = first {
+                pop.popdown();
+                terminal::open_host(&c, &h, None);
+            }
+        });
+        root.append(&search);
+        root.append(&scroll);
+        root.append(&empty);
+        let s = search.clone();
+        glib::idle_add_local_once(move || {
+            s.grab_focus();
+        });
+    }
+    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    root.append(&heading(&tr!("Shell lokal")));
+    let local = entry("utilities-terminal-symbolic", &tr!("Terminal lokal"));
+    let (c, pop) = (ctx.clone(), popover.clone());
+    local.connect_clicked(move |_| {
+        pop.popdown();
+        terminal::open_local(&c);
+    });
+    root.append(&local);
+    popover.set_child(Some(&root));
 }
 
 fn fill_snippet_popover(ctx: &Ctx, popover: &gtk::Popover) {

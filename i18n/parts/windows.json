@@ -642,7 +642,6 @@
  "Terapkan": "Apply",
  "Terhubung": "Connected",
  "Terjadi kesalahan: {}": "Something went wrong: {}",
- "Terminal lokal — {} (Ctrl+Shift+T)": "Local terminal — {} (Ctrl+Shift+T)",
  "Terpasang": "Installed",
  "Terputus": "Disconnected",
  "Tersalin!": "Copied!",
@@ -957,5 +956,7 @@
  "Key diimport · public key disalin ke clipboard": "Key imported · public key copied to clipboard",
  "Hapus backup": "Delete backup",
  "Hapus backup ini?": "Delete this backup?",
- "File backup dihapus permanen dari PC ini dan tidak bisa dikembalikan.": "The backup file is deleted from this PC for good and can't be recovered."
+ "File backup dihapus permanen dari PC ini dan tidak bisa dikembalikan.": "The backup file is deleted from this PC for good and can't be recovered.",
+ "Shell lokal": "Local shell",
+ "Tab baru — pilih host atau shell lokal (terminal lokal: Ctrl+Shift+T)": "New tab — pick a host or local shell (local terminal: Ctrl+Shift+T)"
 }

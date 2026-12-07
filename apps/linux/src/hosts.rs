@@ -78,7 +78,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     root.upcast()
 }
 
-fn matches(h: &Host, q: &str) -> bool {
+/// Cocok dengan kata cari (label, alamat, user, grup, tag). Dipakai juga menu tab baru.
+pub fn matches(h: &Host, q: &str) -> bool {
     if q.is_empty() {
         return true;
     }

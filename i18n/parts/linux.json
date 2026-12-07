@@ -141,7 +141,6 @@
  "Terhubung ×{}": "Connected ×{}",
  "Terlalu pendek": "Too short",
  "Terminal lokal": "Local terminal",
- "Terminal lokal (Ctrl+Shift+T)": "Local terminal (Ctrl+Shift+T)",
  "Tidak ada host yang cocok dengan “{}”": "No hosts match “{}”",
  "Tidak bisa dipulihkan jika lupa. Simpan di tempat aman.": "It can't be recovered if forgotten. Keep it somewhere safe.",
  "Tindakan ini tidak bisa dibatalkan.": "This can't be undone.",
@@ -282,5 +281,9 @@
  "Hapus port forwarding “{}”?": "Delete port forwarding “{}”?",
  "Tunnel yang sedang jalan akan dihentikan, lalu aturannya dihapus. Tidak bisa dibatalkan.": "The running tunnel is stopped, then the rule is deleted. This can't be undone.",
  "Hapus koneksi “{}”?": "Delete connection “{}”?",
- "Koneksi ini dihapus dari Djie Shell. Database di server dan file backup tidak ikut terhapus.": "The connection is removed from Djie Shell. The database on the server and your backup files stay where they are."
+ "Koneksi ini dihapus dari Djie Shell. Database di server dan file backup tidak ikut terhapus.": "The connection is removed from Djie Shell. The database on the server and your backup files stay where they are.",
+ "Shell lokal": "Local shell",
+ "Cari host…": "Search hosts…",
+ "Tab baru — pilih host atau terminal lokal (terminal lokal: Ctrl+Shift+T)": "New tab — pick a host or local terminal (local terminal: Ctrl+Shift+T)",
+ "Pilih host atau terminal lokal": "Pick a host or local terminal"
 }

@@ -732,7 +732,6 @@
  "Terlalu pendek": "Too short",
  "Terminal": "Terminal",
  "Terminal Lokal": "Local Terminal",
- "Terminal lokal (⇧⌘T)": "Local terminal (⇧⌘T)",
  "Terpasang": "Installed",
  "Terputus": "Disconnected",
  "Tersalin!": "Copied!",
@@ -1050,5 +1049,10 @@
  "Hapus…": "Delete…",
  "Hapus host…": "Delete host…",
  "Hapus host “{}”?": "Delete host “{}”?",
- "Host ini dihapus dari vault beserta pengaturannya, juga di perangkat lain yang tersinkron. Tidak bisa dibatalkan.": "The host and its settings are removed from the vault, including on your other synced devices. This can't be undone."
+ "Host ini dihapus dari vault beserta pengaturannya, juga di perangkat lain yang tersinkron. Tidak bisa dibatalkan.": "The host and its settings are removed from the vault, including on your other synced devices. This can't be undone.",
+ "Hosts": "Hosts",
+ "Shell lokal": "Local shell",
+ "Terminal lokal": "Local terminal",
+ "Tab baru — pilih host atau terminal lokal": "New tab — pick a host or local terminal",
+ "Pilih host atau terminal lokal": "Pick a host or local terminal"
 }
