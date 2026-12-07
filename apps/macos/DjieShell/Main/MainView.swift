@@ -465,6 +465,105 @@ struct AppearanceMenu: View {
 
 // MARK: - Tab bar
 
+/// Tombol "+" (dan panahnya) di bar tab: pilih host tersimpan (bisa dicari) atau terminal lokal.
+struct NewTabButton: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(PrivacyKeys.hideAddresses) private var hideAddresses = true
+    @State private var open = false
+    @State private var search = ""
+
+    private var shown: [Host] { model.hosts.filter { $0.matches(search) } }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button { show() } label: {
+                Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("Tab baru — pilih host atau terminal lokal"))
+            Button { show() } label: {
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                    .frame(width: 16, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("Pilih host atau terminal lokal"))
+        }
+        .foregroundStyle(.secondary)
+        .background(Theme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .popover(isPresented: $open, arrowEdge: .bottom) { menu }
+    }
+
+    private var menu: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            header(L("Hosts"))
+            if model.hosts.isEmpty {
+                Text(L("Belum ada host")).font(.system(size: 12.5)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                row { Label(L("Tambah host"), systemImage: "plus").foregroundStyle(Theme.accent) } action: {
+                    NotificationCenter.default.post(name: .djieNewHost, object: nil)
+                }
+            } else {
+                TextField(L("Cari host…"), text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if let first = shown.first { pick { model.connect([first.id]) } } }
+                if shown.isEmpty {
+                    Text(L("Tidak ada host yang cocok dengan “{}”", search))
+                        .font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(shown) { h in
+                                row {
+                                    HStack(spacing: 9) {
+                                        Circle().fill(Color(hex: h.color)).frame(width: 8, height: 8)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(h.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                                            Text(h.displayAddress(hidden: hideAddresses)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                    }
+                                } action: { model.connect([h.id]) }
+                            }
+                        }
+                    }
+                    .frame(height: min(CGFloat(shown.count) * 40, 280))
+                }
+            }
+            Divider().padding(.vertical, 2)
+            header(L("Shell lokal"))
+            row { Label(L("Terminal lokal"), systemImage: "terminal") } action: { model.openLocalTerminal() }
+        }
+        .padding(10)
+        .frame(width: 300)
+    }
+
+    private func show() {
+        search = ""
+        open = true
+    }
+
+    private func pick(_ action: () -> Void) {
+        open = false
+        action()
+    }
+
+    private func header(_ text: String) -> some View {
+        Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary).padding(.horizontal, 4)
+    }
+
+    private func row<Content: View>(@ViewBuilder _ content: () -> Content, action: @escaping () -> Void) -> some View {
+        Button { pick(action) } label: {
+            content()
+                .font(.system(size: 12.5))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 6).padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct TabStrip: View {
     @Environment(AppModel.self) private var model
     @Binding var columns: NavigationSplitViewVisibility
@@ -493,15 +592,7 @@ struct TabStrip: View {
                 }
                 .padding(.vertical, 1)
             }
-            Button { model.openLocalTerminal() } label: {
-                Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
-                    .frame(width: 26, height: 26)
-                    .background(Theme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help(L("Terminal lokal (⇧⌘T)"))
+            NewTabButton()
             Spacer(minLength: 0)
             if let s = model.activeSession, !s.isLocal {
                 Button {

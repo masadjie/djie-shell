@@ -14,13 +14,7 @@ struct HostsView: View {
     #endif
     @Namespace private var ns
 
-    private var filtered: [Host] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return model.hosts }
-        return model.hosts.filter { h in
-            ([h.label, h.hostname, h.username, h.group ?? ""] + h.tags).contains { $0.lowercased().contains(q) }
-        }
-    }
+    private var filtered: [Host] { model.hosts.filter { $0.matches(query) } }
 
     /// Dikelompokkan per grup; host tanpa grup di bagian "Hosts".
     private var grouped: [(String, [Host])] {
