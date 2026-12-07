@@ -79,8 +79,9 @@ internal sealed class TerminalSession
         core.SetVirtualHostNameToFolderMapping("djie.terminal", dir, CoreWebView2HostResourceAccessKind.DenyCors);
         core.WebMessageReceived += OnMessage;
         // Tautan di terminal tidak dibuka di dalam WebView
-        core.NewWindowRequested += (_, a) => { a.Handled = true; Ui.Open(a.Uri); };
-        core.NavigationStarting += (_, a) => { if (!a.Uri.StartsWith("https://djie.terminal/")) { a.Cancel = true; Ui.Open(a.Uri); } };
+        // (tautan dibuka lewat pesan "open"; window.open kosong = "about:blank" diabaikan)
+        core.NewWindowRequested += (_, a) => { a.Handled = true; OpenLink(a.Uri); };
+        core.NavigationStarting += (_, a) => { if (!a.Uri.StartsWith("https://djie.terminal/")) { a.Cancel = true; OpenLink(a.Uri); } };
         View.Source = new Uri("https://djie.terminal/terminal.html");
     }
 
@@ -120,11 +121,15 @@ internal sealed class TerminalSession
             case "copy":
                 Ui.CopyText(m.GetProperty("s").GetString() ?? "");
                 break;
+            case "open":
+                OpenLink(m.GetProperty("url").GetString());
+                break;
             case "paste":
                 _ = PasteAsync();
                 break;
             case "menu":
-                ShowMenu(m.GetProperty("x").GetDouble(), m.GetProperty("y").GetDouble(), m.GetProperty("sel").GetBoolean());
+                ShowMenu(m.GetProperty("x").GetDouble(), m.GetProperty("y").GetDouble(), m.GetProperty("sel").GetBoolean(),
+                    m.TryGetProperty("link", out var link) && link.ValueKind == JsonValueKind.String ? link.GetString() : null);
                 break;
             case "key":
                 _model.HandleTerminalShortcut(m.GetProperty("k").GetString() ?? "");
@@ -170,9 +175,27 @@ internal sealed class TerminalSession
         if (!string.IsNullOrEmpty(text)) Post(new { t = "paste", d = text.Replace("\r\n", "\n") });
     }
 
-    private void ShowMenu(double x, double y, bool hasSelection)
+    /// <summary>Buka tautan dari terminal di browser default — hanya http(s)/ftp/mailto, bukan about:, file:, dsb.</summary>
+    private static bool OpenLink(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme is not ("http" or "https" or "ftp" or "mailto")) return false;
+        Ui.Open(uri.AbsoluteUri);
+        return true;
+    }
+
+    private void ShowMenu(double x, double y, bool hasSelection, string? link = null)
     {
         var f = new MenuFlyout();
+        if (!string.IsNullOrEmpty(link))
+        {
+            var open = new MenuFlyoutItem { Text = L.T("Buka link"), Icon = new FontIcon { Glyph = G.Globe } };
+            open.Click += (_, _) => OpenLink(link);
+            var copyLink = new MenuFlyoutItem { Text = L.T("Salin link"), Icon = new FontIcon { Glyph = G.Link } };
+            copyLink.Click += (_, _) => { Ui.CopyText(link); _model.Flash(L.T("Link disalin")); };
+            f.Items.Add(open); f.Items.Add(copyLink);
+            f.Items.Add(new MenuFlyoutSeparator());
+        }
         var copy = new MenuFlyoutItem { Text = L.T("Salin"), IsEnabled = hasSelection, Icon = new FontIcon { Glyph = G.Copy } };
         copy.Click += (_, _) => Post(new { t = "copySel" });
         var paste = new MenuFlyoutItem { Text = L.T("Tempel"), Icon = new FontIcon { Glyph = "" } };

@@ -338,11 +338,35 @@ internal static class Ui
         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
     }
 
+    /// <summary>Teks dari clipboard. Link yang disalin dari browser / aplikasi lain kadang hanya membawa format
+    /// URI atau HTML tanpa teks polos — itu juga diambil, agar URL tetap bisa ditempel ke terminal.</summary>
     public static async Task<string?> PasteText()
     {
+        // Clipboard bisa sedang dikunci aplikasi lain sesaat setelah menyalin → coba ulang sebentar
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return await ReadClipboardText(); }
+            catch when (attempt < 4) { await Task.Delay(40); }
+            catch { return null; }
+        }
+    }
+
+    private static async Task<string?> ReadClipboardText()
+    {
         var c = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-        if (!c.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return null;
-        try { return await c.GetTextAsync(); } catch { return null; }
+        if (c.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return await c.GetTextAsync();
+        if (c.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.WebLink)) return (await c.GetWebLinkAsync())?.AbsoluteUri;
+        if (c.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.ApplicationLink)) return (await c.GetApplicationLinkAsync())?.AbsoluteUri;
+        if (c.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Html))
+        {
+            var html = Windows.ApplicationModel.DataTransfer.HtmlFormatHelper.GetStaticFragment(await c.GetHtmlFormatAsync());
+            // Satu tautan saja (mis. "Salin link" dari browser) → alamatnya; selain itu teks tanpa tag
+            var hrefs = System.Text.RegularExpressions.Regex.Matches(html, @"href\s*=\s*[""']([^""']+)[""']", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var text = System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", "")).Trim();
+            return hrefs.Count == 1 && !text.Contains('\n')
+                ? System.Net.WebUtility.HtmlDecode(hrefs[0].Groups[1].Value) : text;
+        }
+        return null;
     }
 
     public static void Open(string url)

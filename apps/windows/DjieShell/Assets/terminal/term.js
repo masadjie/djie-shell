@@ -11,10 +11,79 @@
     fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "Symbols Nerd Font Mono", monospace',
     fontSize: 13.5, lineHeight: 1.12, cursorBlink: true, scrollback: 10000,
     allowProposedApi: true, macOptionIsMeta: false, rightClickSelectsWord: false,
+    // Tautan OSC 8: bawaan xterm memakai window.open() kosong → WebView2 hanya melihat "about:blank".
+    // Diarahkan ke C# yang membukanya di browser default.
+    linkHandler: {
+      activate: (e, uri) => activateLink(e, uri),
+      hover: (_e, uri) => { hovered = uri; },
+      leave: () => { hovered = null; },
+      allowNonHttpProtocols: false,
+    },
   });
+  // Tautan yang sedang ditunjuk mouse (untuk menu klik kanan "Buka / Salin link")
+  let hovered = null;
+  const openLink = (url) => post({ t: 'open', url });
+  // Klik biasa membuka tautan, kecuali saat sedang memblok teks (agar link tetap bisa disalin)
+  function activateLink(e, uri) {
+    if (e.button !== 0) return;
+    if (e.ctrlKey || !term.hasSelection()) openLink(uri);
+  }
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(el);
+
+  // ---- URL biasa di output (bukan OSC 8): dideteksi, digarisbawahi saat disorot, bisa diklik ----
+  const urlRe = /\b(?:https?|ftp):\/\/[^\s<>"'`\u0000-\u001f]+|\bwww\.[^\s<>"'`\u0000-\u001f]+/gi;
+  const trimUrl = (s) => {
+    // Tanda baca penutup kalimat bukan bagian URL; kurung tutup hanya bila tidak berpasangan
+    for (;;) {
+      const last = s.slice(-1);
+      if (/[.,;:!?]/.test(last)) { s = s.slice(0, -1); continue; }
+      const pairs = { ')': '(', ']': '[', '}': '{' };
+      if (pairs[last] && s.split(pairs[last]).length <= s.split(last).length - 1) { s = s.slice(0, -1); continue; }
+      return s;
+    }
+  };
+  term.registerLinkProvider({
+    provideLinks(y, callback) {
+      const b = term.buffer.active;
+      // Baris logis utuh: URL panjang sering terlipat ke beberapa baris layar
+      let start = y - 1;
+      while (start > 0 && b.getLine(start)?.isWrapped) start--;
+      let end = y - 1;
+      while (b.getLine(end + 1)?.isWrapped) end++;
+      let text = '';
+      const pos = []; // indeks karakter → sel {x, y} (1-based), aman untuk karakter lebar
+      for (let row = start; row <= end; row++) {
+        const line = b.getLine(row);
+        if (!line) break;
+        for (let x = 0; x < term.cols; x++) {
+          const cell = line.getCell(x);
+          if (!cell || cell.getWidth() === 0) continue;
+          const ch = cell.getChars() || ' ';
+          for (let k = 0; k < ch.length; k++) pos.push({ x: x + 1, y: row + 1, w: cell.getWidth() });
+          text += ch;
+        }
+      }
+      const links = [];
+      for (const m of text.matchAll(urlRe)) {
+        const raw = trimUrl(m[0]);
+        if (raw.length < 8) continue;
+        const a = pos[m.index], z = pos[m.index + raw.length - 1];
+        if (!a || !z || z.y < y || a.y > y) continue;
+        const url = /^www\./i.test(raw) ? 'http://' + raw : raw;
+        links.push({
+          text: raw,
+          range: { start: { x: a.x, y: a.y }, end: { x: z.x + z.w - 1, y: z.y } },
+          decorations: { underline: true, pointerCursor: true },
+          activate: (e) => activateLink(e, url),
+          hover: () => { hovered = url; },
+          leave: () => { hovered = null; },
+        });
+      }
+      callback(links);
+    },
+  });
   // Font ikon dimuat async: gambar ulang setelah siap agar ikon di layar pertama tidak tetap kotak
   document.fonts.load('13.5px "Symbols Nerd Font Mono"', '\ue5ff').then(() => term.refresh(0, term.rows - 1)).catch(() => {});
 
@@ -275,7 +344,11 @@
   });
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    if (!mouse.putty || e.shiftKey) { post({ t: 'menu', x: e.clientX, y: e.clientY, sel: term.hasSelection() }); return; }
+    // Klik kanan tepat di tautan → selalu menu (Buka / Salin link), juga di mode PuTTY
+    if (!mouse.putty || e.shiftKey || (hovered && !term.hasSelection())) {
+      post({ t: 'menu', x: e.clientX, y: e.clientY, sel: term.hasSelection(), link: hovered });
+      return;
+    }
     if (term.hasSelection()) { post({ t: 'copy', s: term.getSelection() }); term.clearSelection(); }
     else post({ t: 'paste' });
     term.focus();
