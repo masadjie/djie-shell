@@ -8,6 +8,29 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
+### Baru
+- **🪟 Workspace terminal** — beberapa sesi SSH dan terminal lokal ditata dalam satu tab dengan panel terbagi. Buka lewat **+ → Workspace baru**; klik dua kali judul tab untuk ganti nama. Panel bisa dibagi kanan/bawah tanpa batas jumlah, dengan preset cepat 1, 2 kolom, 2 baris, 2×2, dan 3 kolom. Pemisah antar panel bisa diseret (minimal ~200 px per panel, klik dua kali untuk menyamakan). Panel kosong menampilkan pemilih host dengan kotak cari plus PowerShell & CMD. Header tiap panel menampilkan nama host, "ssh, user", titik status, serta tombol Broadcast, Maksimalkan, dan Tutup; panel yang fokus diberi garis sorot. Satu host boleh dibuka di dua panel sebagai sesi terpisah (Windows)
+- **🧲 Docking dengan seret & lepas** — seret tab ke tepi kiri/kanan/atas/bawah panel untuk membagi panel itu, atau ke tengah untuk menukar isinya; penanda zona tampil selama menyeret. Seret tab ke terminal tab lain untuk langsung menggabungkannya jadi Workspace, atau ke tab Workspace untuk memasukkannya. Header panel bisa diseret ke panel lain, atau ke strip tab untuk keluar menjadi tab biasa. Koneksi tidak pernah diputus saat sesi berpindah (Windows)
+- **⌨️ Pintasan Workspace** — Ctrl+Shift+D / Ctrl+Shift+E bagi ke kanan / ke bawah dengan host yang sama, Alt+panah pindah fokus antar panel, Ctrl+Shift+Enter maksimalkan atau kembalikan panel, Ctrl+Shift+W tutup panel (Windows)
+- **📣 Broadcast dengan pengaman** — ketik sekali, kirim ke **semua panel** atau hanya **panel terpilih** (tombol broadcast di header tiap panel). Panel yang ikut diberi garis oranye dan label BROADCAST, dan bar peringatan di atas workspace menyebut server tujuannya. Perintah berisiko seperti `rm -rf`, `shutdown`, `reboot`, `mkfs`, atau `dd if=` minta konfirmasi dulu sebelum dikirim, termasuk yang dipanggil dari riwayat. Broadcast mati sendiri saat workspace ditutup (Windows)
+- **💾 Simpan & buka Workspace** — simpan tata letak dan host tiap panel, lalu buka lagi dari menu **+**; sesi disambungkan ulang, dan bila lebih dari 6 sesi kamu ditanya dulu (sambungkan semua atau tata letak saja). Yang disimpan hanya tata letak & referensi host, tanpa password atau isi terminal (Windows)
+- **📑 Banyak hasil query sekaligus** — beberapa perintah (SELECT, UPDATE, DELETE, INSERT) di tab SQL dijalankan berurutan dan hasilnya tampil bertumpuk atau sebagai tab per hasil. Tiap hasil punya strip tipis "Hasil 1 · 1.155 baris" dengan tombol lipat dan Ekspor CSV sendiri; strip disembunyikan bila hasilnya cuma satu (core, macOS, Windows, Linux & iOS)
+- **🗂️ Folder objek ala SSMS** — pohon database menampilkan Tables, Views, Programmability (Stored Procedures, Functions, …), Types, Sequences, dll., lengkap dengan jumlah objek; klik kanan untuk melihat definisi (CREATE …) atau membuat skrip SELECT TOP / EXEC (core, macOS, Windows & Linux)
+- **💡 Saran kolom setelah WHERE** — saat mengetik kondisi, daftar saran menampilkan kolom tabel di query beserta tipenya (core, macOS, Windows, Linux & iOS)
+- **Tab database di bar atas** — koneksi database dibuka sebagai tab lewat tombol **+**, berdampingan dengan tab terminal (macOS, Windows & Linux)
+- **Grid hasil lebih leluasa** — lebar kolom bisa diseret (klik dua kali untuk menyesuaikan isi), dan blok sel bisa disalin dengan Ctrl+C / ⌘C atau klik kanan → Salin (macOS, Windows, Linux & iOS)
+
+### Diubah
+- **Split menjadi Workspace** — tombol Split pada tab kini mengubah tab itu menjadi Workspace, sehingga tidak lagi dibatasi 4 panel; **Split & broadcast** dari Dashboard bisa membuka sampai 9 server sekaligus (Windows)
+- **Editor SQL menyesuaikan tinggi** — 3 sampai ~8 baris lalu bisa di-scroll; teks tidak berubah setelah dijalankan, dan Run menjalankan teks yang diblok bila ada, selain itu seluruh editor (macOS, Windows, Linux & iOS)
+- **Klik sel hasil tidak lagi langsung menyalin** — klik hanya memilih; salin lewat Ctrl+C atau klik kanan → Salin (Windows)
+
+### Diperbaiki
+- **Baris kedua query hilang setelah F5** — query dua baris atau lebih kini tetap utuh di editor SQL dan editor snippet (Windows)
+- **Tanggal SQL Server tampil benar** — `datetime`, `date`, `time`, dan `datetimeoffset` kini tampil seperti di SSMS, mis. `2026-07-28 14:36:56.197` (core, macOS, Windows, Linux & iOS)
+- **Pohon database tidak lagi berat** — membuka database atau folder Stored Procedures/Functions hanya menggambar ulang pohonnya, bukan seluruh halaman; jumlah objek per folder SQL Server diambil dalam satu query, bukan satu per folder (core & Windows)
+- **Grid hasil besar lebih ringan** — baris yang tidak terlihat tidak lagi dibuat semuanya, dan saran kolom menunggu jeda mengetik (Windows)
+
 ## [0.5.7] — 2026-12-09
 
 ### Baru

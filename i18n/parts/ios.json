@@ -457,5 +457,9 @@
  "Sambung ulang": "Reconnect",
  "Tempel": "Paste",
  "sesi berakhir": "session ended",
- "Koneksi terputus": "Connection lost"
+ "Koneksi terputus": "Connection lost",
+ "Jalankan blok": "Run selection",
+ "Salin baris": "Copy row",
+ "Salin semua dengan judul kolom": "Copy all with column headers",
+ "{} baris disalin": "{} rows copied"
 }

@@ -67,7 +67,8 @@ internal sealed class SnippetsPage : PageBase
     private async Task Editor(Snippet s)
     {
         var label = Ui.Field(L.T("Nama (mis. Cek disk)"), s.Label);
-        var cmd = new TextBox { Text = s.Command, PlaceholderText = "df -h && free -m", AcceptsReturn = true, FontFamily = Theme.MonoFont, TextWrapping = TextWrapping.Wrap, MinHeight = 90 };
+        var cmd = new TextBox { PlaceholderText = "df -h && free -m", AcceptsReturn = true, FontFamily = Theme.MonoFont, TextWrapping = TextWrapping.Wrap, MinHeight = 90 };
+        cmd.Text = s.Command; // setelah AcceptsReturn: kalau sebelumnya, perintah berbaris-baris terpotong di baris pertama
         var content = Ui.Col(10, label, cmd);
         content.Width = 440;
         var d = Ui.Dialog(string.IsNullOrEmpty(s.Id) ? L.T("Snippet baru") : L.T("Edit snippet"), content, L.T("Simpan"));

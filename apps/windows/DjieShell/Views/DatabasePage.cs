@@ -42,12 +42,35 @@ internal sealed class DatabasePage : PageBase
     /// <summary>Isi editor tepat setelah saran dipilih: TextChanged untuk teks ini tidak membuka saran lagi.</summary>
     private string? _acInserted;
     private (double W, double H) _mono;
+    private readonly Action _treeChanged;
+    private bool _renderQueued, _treeQueued;
+    /// <summary>Daftar pohon yang sedang tampil (digambar ulang sendiri saat hanya pohon yang berubah).</summary>
+    private StackPanel? _treeList;
 
     public DatabasePage() : base("data", "db", "nav", "backup")
     {
-        _wsChanged = () => DispatcherQueue.TryEnqueue(RenderWorkspace);
+        // Beberapa perubahan beruntun → satu kali gambar ulang
+        _wsChanged = () =>
+        {
+            if (_renderQueued) return;
+            _renderQueued = true;
+            DispatcherQueue.TryEnqueue(() => { _renderQueued = false; _treeQueued = false; RenderWorkspace(); });
+        };
+        _treeChanged = () =>
+        {
+            if (_treeQueued || _renderQueued) return;
+            _treeQueued = true;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_treeQueued) return;
+                _treeQueued = false;
+                // Hanya pohon yang digambar ulang (editor & grid hasil tetap)
+                if (_ws != null && _treeList != null && _treeList.XamlRoot != null) RefreshTreeList(_ws, _treeList);
+                else RenderWorkspace();
+            });
+        };
         _targetChanged = () => DispatcherQueue.TryEnqueue(UpdateTargetUi);
-        Unloaded += (_, _) => { if (_ws != null) { _ws.Changed -= _wsChanged; _ws.SqlTargetChanged -= _targetChanged; } _adviceTimer?.Stop(); HideAutocomplete(); };
+        Unloaded += (_, _) => { if (_ws != null) { _ws.Changed -= _wsChanged; _ws.TreeChanged -= _treeChanged; _ws.SqlTargetChanged -= _targetChanged; } _adviceTimer?.Stop(); HideAutocomplete(); };
         Render();
     }
 
@@ -55,9 +78,10 @@ internal sealed class DatabasePage : PageBase
     {
         if (_ws != M.DbWorkspace)
         {
-            if (_ws != null) { _ws.Changed -= _wsChanged; _ws.SqlTargetChanged -= _targetChanged; }
+            if (_ws != null) { _ws.Changed -= _wsChanged; _ws.TreeChanged -= _treeChanged; _ws.SqlTargetChanged -= _targetChanged; }
             _ws = M.DbWorkspace;
-            if (_ws != null) { _ws.Changed += _wsChanged; _ws.SqlTargetChanged += _targetChanged; }
+            _treeList = null;
+            if (_ws != null) { _ws.Changed += _wsChanged; _ws.TreeChanged += _treeChanged; _ws.SqlTargetChanged += _targetChanged; }
         }
         if (_ws == null) RenderList(); else RenderWorkspace();
     }
@@ -239,6 +263,7 @@ internal sealed class DatabasePage : PageBase
         if (ws == null) { RenderList(); return; }
         HideAutocomplete();
         Children.Clear();
+        _treeList = null;
         if (ws.State == DbWorkspace.Status.Connecting)
         {
             Children.Add(Ui.Col(12, new ProgressRing { IsActive = true, Width = 34, Height = 34 }, Ui.Secondary(L.T("Menyambung ke {}…", ws.Conn.Title())))
@@ -270,9 +295,10 @@ internal sealed class DatabasePage : PageBase
         var head = Ui.Columns("Auto,*,Auto", 10, EngineBadge(p, 30), Ui.Col(1, Ui.Text(ws.Conn.Title(), 13, FontWeights.SemiBold), Ui.Text(p.Name, 10.5, fg: Theme.Text2)),
             Ui.IconBtn(G.Close, L.T("Tutup koneksi"), M.CloseDatabase, size: 10));
         var list = Ui.Col(1);
-        var search = new TextBox { PlaceholderText = L.T("Cari tabel…"), Text = _treeFilter };
+        var search = new TextBox { PlaceholderText = ws.ObjectFolders.Length > 0 ? L.T("Cari tabel, view, SP...") : L.T("Cari tabel…"), Text = _treeFilter };
         search.TextChanged += (_, _) => { _treeFilter = search.Text; RefreshTreeList(ws, list); };
         RefreshTreeList(ws, list);
+        _treeList = list;
         var root = Ui.Rows("Auto,Auto,*", 10, head, search, new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         root.Padding = new Thickness(12);
         return new Border { Child = root, Background = Theme.Panel, BorderBrush = Theme.Ink(0.07), BorderThickness = new Thickness(0, 0, 1, 0) };
@@ -299,8 +325,8 @@ internal sealed class DatabasePage : PageBase
         var expanded = ws.Expanded.Contains(db);
         var tables = ws.DbTables.TryGetValue(db, out var t) ? t : null;
         var filter = _treeFilter.Trim();
-        var shownTables = tables?.Where(x => filter.Length == 0 || x.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (filter.Length > 0 && shownTables is { Count: 0 } && !db.Contains(filter, StringComparison.OrdinalIgnoreCase)) return;
+        var shownTables = tables?.Where(x => Matches(filter, x.Schema, x.Name)).ToList();
+        if (filter.Length > 0 && shownTables is not { Count: > 0 } && !AnyObjectMatch(ws, db, filter) && !db.Contains(filter, StringComparison.OrdinalIgnoreCase)) return;
         var selected = ws.SelectedDb == db && ws.SelectedTable == null;
         var chevron = Ui.IconBtn(expanded ? G.ChevronDown : G.ChevronRight, expanded ? (L10n.English ? "Collapse" : "Tutup") : (L10n.English ? "Expand" : "Buka"), () => _ = ws.Toggle(db), size: 9);
         chevron.Padding = new Thickness(4);
@@ -312,6 +338,12 @@ internal sealed class DatabasePage : PageBase
         if (ws.ActiveDatabase == db) ToolTipService.SetToolTip(label, L.T("Database aktif"));
         list.Children.Add(Ui.Columns("Auto,*", 0, chevron, label));
         if (!expanded || shownTables == null) return;
+        // Engine SQL: folder ala SSMS (Tables, Views, Programmability, …)
+        if (ws.ObjectFolders.Length > 0)
+        {
+            AddFolders(ws, list, db, tables!, filter);
+            return;
+        }
         if (shownTables.Count == 0)
         {
             list.Children.Add(Ui.Text(L.T("Tidak ada tabel"), 11, fg: Theme.Text3).With(x => x.Margin = new Thickness(40, 2, 0, 4)));
@@ -328,6 +360,285 @@ internal sealed class DatabasePage : PageBase
             b.Background = sel ? Theme.Brush(Theme.Accent, 0.12) : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
             list.Children.Add(b);
         }
+    }
+
+    // MARK: Folder objek ala SSMS
+
+    private const string FolderGlyph = "";
+
+    private static string KindGlyph(DbObjectKind k) => k switch
+    {
+        DbObjectKind.Table => G.Table,
+        DbObjectKind.View => G.Eye,
+        DbObjectKind.Procedure => "",
+        DbObjectKind.Function or DbObjectKind.ScalarFunction => "",
+        DbObjectKind.TableFunction => "",
+        DbObjectKind.AggregateFunction => "",
+        DbObjectKind.DatabaseTrigger => "",
+        DbObjectKind.Assembly => "",
+        DbObjectKind.UserDataType => "",
+        DbObjectKind.UserTableType => "",
+        DbObjectKind.Rule => "",
+        DbObjectKind.Default => "",
+        DbObjectKind.PlanGuide => "",
+        DbObjectKind.Sequence => "",
+        _ => G.Code,
+    };
+
+    private static string KindTint(DbObjectKind k) => k switch
+    {
+        DbObjectKind.View => "#0EA5E9",
+        DbObjectKind.Procedure => "#8B5CF6",
+        DbObjectKind.Function or DbObjectKind.ScalarFunction or DbObjectKind.TableFunction or DbObjectKind.AggregateFunction => "#10B981",
+        DbObjectKind.DatabaseTrigger => "#F59E0B",
+        DbObjectKind.Sequence => "#EC4899",
+        _ => "#64748B",
+    };
+
+    /// <summary>Nama folder seperti di SSMS (tidak diterjemahkan).</summary>
+    private static string FolderTitle(DbWorkspace ws, DbFolder f) => f switch
+    {
+        DbFolder.Tables => "Tables",
+        DbFolder.Views => "Views",
+        DbFolder.Procedures => ws.Conn.Engine == DbEngine.Sqlserver ? "Stored Procedures" : "Procedures",
+        DbFolder.Functions => "Functions",
+        DbFolder.TableFunctions => "Table-valued Functions",
+        DbFolder.ScalarFunctions => "Scalar-valued Functions",
+        DbFolder.AggregateFunctions => "Aggregate Functions",
+        DbFolder.DatabaseTriggers => "Database Triggers",
+        DbFolder.Assemblies => "Assemblies",
+        DbFolder.UserDataTypes => "User-Defined Data Types",
+        DbFolder.UserTableTypes => "User-Defined Table Types",
+        DbFolder.Rules => "Rules",
+        DbFolder.Defaults => "Defaults",
+        DbFolder.PlanGuides => "Plan Guides",
+        DbFolder.Sequences => "Sequences",
+        _ => f.ToString(),
+    };
+
+    /// <summary>Nama berskema untuk tampilan (dbo.nama); MySQL/SQLite tanpa schema (schema = database).</summary>
+    private static string ShownName(DbWorkspace ws, string schema, string name) =>
+        schema.Length == 0 || ws.Conn.Engine is DbEngine.Mysql or DbEngine.Mariadb or DbEngine.Sqlite or DbEngine.Clickhouse ? name : $"{schema}.{name}";
+
+    private static bool Matches(string filter, string schema, string name) =>
+        filter.Length == 0 || name.Contains(filter, StringComparison.OrdinalIgnoreCase) || $"{schema}.{name}".Contains(filter, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Objek yang cocok dengan kotak cari di folder yang sudah dimuat (untuk menyaring database).</summary>
+    private static bool AnyObjectMatch(DbWorkspace ws, string db, string filter) =>
+        ws.FolderItems.Any(kv => kv.Key.StartsWith(db + "|", StringComparison.Ordinal) && kv.Value.Any(o => Matches(filter, o.Schema, o.Name)));
+
+    private void AddFolders(DbWorkspace ws, StackPanel list, string db, DbTable[] tables, string filter)
+    {
+        var f = ws.ObjectFolders;
+        Folder(ws, list, db, DbFolder.Tables, 1, tables.Where(t => !t.IsView).ToList(), filter);
+        if (f.Contains(DbFolder.Views)) Folder(ws, list, db, DbFolder.Views, 1, tables.Where(t => t.IsView).ToList(), filter);
+        if (ws.Conn.Engine != DbEngine.Sqlserver)
+        {
+            if (f.Contains(DbFolder.Functions)) Folder(ws, list, db, DbFolder.Functions, 1, null, filter);
+            if (f.Contains(DbFolder.Procedures)) Folder(ws, list, db, DbFolder.Procedures, 1, null, filter);
+            return;
+        }
+        // SQL Server: Programmability seperti SSMS
+        if (!Group(ws, list, db, "Programmability", "Programmability", 1, filter,
+                [DbFolder.Procedures, DbFolder.TableFunctions, DbFolder.ScalarFunctions, DbFolder.AggregateFunctions, DbFolder.DatabaseTriggers,
+                 DbFolder.Assemblies, DbFolder.UserDataTypes, DbFolder.UserTableTypes, DbFolder.Rules, DbFolder.Defaults, DbFolder.PlanGuides, DbFolder.Sequences]))
+            return;
+        Folder(ws, list, db, DbFolder.Procedures, 2, null, filter);
+        if (Group(ws, list, db, "FunctionsGroup", "Functions", 2, filter, [DbFolder.TableFunctions, DbFolder.ScalarFunctions, DbFolder.AggregateFunctions]))
+        {
+            Folder(ws, list, db, DbFolder.TableFunctions, 3, null, filter);
+            Folder(ws, list, db, DbFolder.ScalarFunctions, 3, null, filter);
+            Folder(ws, list, db, DbFolder.AggregateFunctions, 3, null, filter);
+        }
+        Folder(ws, list, db, DbFolder.DatabaseTriggers, 2, null, filter);
+        Folder(ws, list, db, DbFolder.Assemblies, 2, null, filter);
+        if (Group(ws, list, db, "TypesGroup", "Types", 2, filter, [DbFolder.UserDataTypes, DbFolder.UserTableTypes]))
+        {
+            Folder(ws, list, db, DbFolder.UserDataTypes, 3, null, filter);
+            Folder(ws, list, db, DbFolder.UserTableTypes, 3, null, filter);
+        }
+        Folder(ws, list, db, DbFolder.Rules, 2, null, filter);
+        Folder(ws, list, db, DbFolder.Defaults, 2, null, filter);
+        Folder(ws, list, db, DbFolder.PlanGuides, 2, null, filter);
+        Folder(ws, list, db, DbFolder.Sequences, 2, null, filter);
+    }
+
+    private static Thickness Indent(int level, double right = 8) => new(10 + level * 16, 4, right, 4);
+
+    /// <summary>Folder grup (Programmability, Functions, Types). Mengembalikan true bila isinya perlu digambar.
+    /// Saat mencari: grup ikut terbuka bila ada folder di dalamnya yang punya objek cocok.</summary>
+    private bool Group(DbWorkspace ws, StackPanel list, string db, string key, string title, int level, string filter, DbFolder[] inside)
+    {
+        var open = ws.OpenFolders.Contains(DbWorkspace.FolderKey(db, key));
+        if (filter.Length > 0)
+        {
+            var hit = inside.Any(f => ws.FolderItems.TryGetValue(DbWorkspace.FolderKey(db, f.ToString()), out var items) && items.Any(o => Matches(filter, o.Schema, o.Name)));
+            if (!hit) return false;
+            open = true;
+        }
+        // Jumlah grup = jumlah isi folder di dalamnya (bila semua sudah diketahui)
+        ulong total = 0;
+        var known = true;
+        foreach (var f in inside)
+        {
+            var (n, _) = ws.FolderCount(db, f);
+            if (n is { } v) total += v; else known = false;
+        }
+        var label = title + (key != "Programmability" && known ? $" ({total})" : "");
+        var row = Ui.Columns("Auto,Auto,*", 6, Ui.Icon(open ? G.ChevronDown : G.ChevronRight, 8, Theme.Text3), Ui.Icon(FolderGlyph, 12, Theme.Brush("#EAB308")),
+            Ui.Text(label, 12, fg: Theme.Text2));
+        var b = Ui.Plain(row, () => _ = ws.ToggleFolder(db, key, null), Indent(level));
+        b.HorizontalAlignment = HorizontalAlignment.Stretch;
+        list.Children.Add(b);
+        return open;
+    }
+
+    /// <summary>Satu folder objek: judul + jumlah (atau keterangan "tidak ada akses"), lalu isinya bila terbuka.
+    /// <paramref name="tables"/> diisi untuk Tables/Views (dari daftar tabel yang sudah dimuat).</summary>
+    private void Folder(DbWorkspace ws, StackPanel list, string db, DbFolder folder, int level, List<DbTable>? tables, string filter)
+    {
+        var key = DbWorkspace.FolderKey(db, folder.ToString());
+        var open = ws.OpenFolders.Contains(key);
+        // Tables terbuka sejak awal (seperti tampilan sebelumnya), sampai ditutup sendiri
+        if (folder == DbFolder.Tables && !ws.OpenFolders.Contains(key + "!closed")) open = true;
+        DbObject[]? items = tables == null && ws.FolderItems.TryGetValue(key, out var it) ? it : null;
+        if (filter.Length > 0)
+        {
+            var any = tables?.Any(t => Matches(filter, t.Schema, t.Name)) ?? items?.Any(o => Matches(filter, o.Schema, o.Name)) ?? false;
+            if (!any) return;
+            open = true;
+        }
+        var (count, error) = ws.FolderCount(db, folder);
+        var loading = ws.LoadingFolders.Contains(key);
+        var title = FolderTitle(ws, folder) + (count is { } n ? $" ({n:N0})" : "");
+        UIElement? tail = loading ? new ProgressRing { Width = 10, Height = 10, IsActive = true } : null;
+        var row = Ui.Columns("Auto,Auto,*,Auto", 6, Ui.Icon(open ? G.ChevronDown : G.ChevronRight, 8, Theme.Text3), Ui.Icon(FolderGlyph, 12, Theme.Brush("#EAB308")),
+            Ui.Col(0, Ui.Text(title, 12, fg: Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis),
+                error != null ? Ui.Text(error, 10.5, fg: Theme.Brush(Theme.Orange)).With(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; ToolTipService.SetToolTip(t, error); }) : null),
+            tail);
+        var b = Ui.Plain(row, () =>
+        {
+            if (folder == DbFolder.Tables)
+            {
+                // Tables: kunci "!closed" menandai ditutup (default terbuka)
+                var closedKey = DbWorkspace.FolderKey(db, "Tables!closed");
+                if (!ws.OpenFolders.Remove(closedKey)) ws.OpenFolders.Add(closedKey);
+                if (_treeList != null) RefreshTreeList(ws, _treeList); else RenderWorkspace();
+                return;
+            }
+            _ = ws.ToggleFolder(db, folder.ToString(), folder);
+        }, Indent(level));
+        b.HorizontalAlignment = HorizontalAlignment.Stretch;
+        list.Children.Add(b);
+        if (!open) return;
+
+        var childLevel = level + 1;
+        if (tables != null)
+        {
+            var shown = tables.Where(t => Matches(filter, t.Schema, t.Name)).Take(800).ToList();
+            if (shown.Count == 0) { list.Children.Add(Empty(childLevel)); return; }
+            foreach (var t in shown) list.Children.Add(TableRow(ws, db, t, childLevel));
+            return;
+        }
+        if (items == null)
+        {
+            if (error == null && !loading) _ = ws.LoadFolder(db, folder);
+            return;
+        }
+        var objs = items.Where(o => Matches(filter, o.Schema, o.Name)).Take(800).ToList();
+        if (objs.Count == 0) { list.Children.Add(Empty(childLevel)); return; }
+        foreach (var o in objs) list.Children.Add(ObjectRow(ws, db, o, childLevel));
+    }
+
+    private static UIElement Empty(int level) => Ui.Text(L.T("Kosong"), 11, fg: Theme.Text3).With(x => x.Margin = new Thickness(10 + level * 16 + 18, 2, 0, 4));
+
+    private UIElement TableRow(DbWorkspace ws, string db, DbTable table, int level)
+    {
+        var sel = ws.SelectedDb == db && ws.SelectedTable?.Name == table.Name && ws.SelectedTable?.Schema == table.Schema;
+        var row = Ui.Columns("Auto,*,Auto", 7, Ui.Icon(table.IsView ? G.Eye : G.Table, 11, sel ? Theme.AccentBrush : table.IsView ? Theme.Brush(KindTint(DbObjectKind.View)) : Theme.Text2),
+            Ui.Text(ShownName(ws, table.Schema, table.Name), 12, sel ? FontWeights.SemiBold : FontWeights.Normal, sel ? Theme.Text : Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis),
+            !table.IsView && table.RowsText() is { } rt ? Ui.Text(rt, 10, fg: Theme.Text3) : null);
+        var b = Ui.Plain(row, () => _ = ws.OpenTable(table, db), Indent(level));
+        b.HorizontalAlignment = HorizontalAlignment.Stretch;
+        b.Background = sel ? Theme.Brush(Theme.Accent, 0.12) : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        var obj = new DbObject(table.Schema, table.Name, table.IsView ? DbObjectKind.View : DbObjectKind.Table, null, null);
+        if (table.IsView) b.DoubleTapped += (s, e) => { e.Handled = true; _ = OpenDefinition(ws, db, obj); };
+        b.ContextFlyout = ObjectMenu(ws, db, obj);
+        return b;
+    }
+
+    private UIElement ObjectRow(DbWorkspace ws, string db, DbObject o, int level)
+    {
+        var info = o.Params is { } p && p > 0 ? L.T("{} param", p) : o.Info;
+        var row = Ui.Columns("Auto,*,Auto", 7, Ui.Icon(KindGlyph(o.Kind), 11, Theme.Brush(KindTint(o.Kind))),
+            Ui.Text(ShownName(ws, o.Schema, o.Name), 12, fg: Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis),
+            info != null ? Ui.Text(info, 10, fg: Theme.Text3).With(t => { t.MaxWidth = 90; t.TextTrimming = TextTrimming.CharacterEllipsis; }) : null);
+        var b = Ui.Plain(row, () => { }, Indent(level));
+        b.HorizontalAlignment = HorizontalAlignment.Stretch;
+        ToolTipService.SetToolTip(b, L.T("{} — klik ganda untuk melihat definisi", ShownName(ws, o.Schema, o.Name)));
+        b.DoubleTapped += (s, e) => { e.Handled = true; _ = OpenDefinition(ws, db, o); };
+        b.ContextFlyout = ObjectMenu(ws, db, o);
+        return b;
+    }
+
+    /// <summary>Menu klik kanan objek: Salin nama, lalu aksi sesuai jenis.</summary>
+    private MenuFlyout ObjectMenu(DbWorkspace ws, string db, DbObject o)
+    {
+        var menu = new MenuFlyout();
+        void Item(string text, string? glyph, Action a)
+        {
+            var i = new MenuFlyoutItem { Text = text };
+            if (glyph != null) i.Icon = new FontIcon { Glyph = glyph, FontSize = 12 };
+            i.Click += (s, e) => a();
+            menu.Items.Add(i);
+        }
+        Item(L.T("Salin nama"), G.Copy, () =>
+        {
+            var name = ws.QuotedName(o.Schema, o.Name);
+            Ui.CopyText(name);
+            M.Flash(L.T("Disalin: {}", name));
+        });
+        async Task Script(DbScriptKind kind, bool run)
+        {
+            if (await ws.ObjectScript(db, o, kind) is not { } sql) return;
+            await ws.PutInEditor(db, sql);
+            if (run) await ws.Run();
+        }
+        switch (o.Kind)
+        {
+            case DbObjectKind.Table:
+                Item("SELECT TOP 100", G.Table, () => _ = Script(DbScriptKind.SelectTop, true));
+                break;
+            case DbObjectKind.View:
+                Item("SELECT TOP 100", G.Table, () => _ = Script(DbScriptKind.SelectTop, true));
+                Item(L.T("Tampilkan definisi"), G.Code, () => _ = OpenDefinition(ws, db, o));
+                break;
+            case DbObjectKind.Procedure:
+                Item(L.T("Tampilkan definisi"), G.Code, () => _ = OpenDefinition(ws, db, o));
+                Item(L.T("Buat skrip EXEC"), "", () => _ = Script(DbScriptKind.Exec, false));
+                break;
+            case DbObjectKind.Function or DbObjectKind.ScalarFunction or DbObjectKind.TableFunction or DbObjectKind.AggregateFunction:
+                Item(L.T("Tampilkan definisi"), G.Code, () => _ = OpenDefinition(ws, db, o));
+                Item(L.T("Buat skrip panggilan"), "", () => _ = Script(DbScriptKind.Call, false));
+                break;
+            case DbObjectKind.Sequence:
+                Item(L.T("Tampilkan definisi"), G.Code, () => _ = OpenDefinition(ws, db, o));
+                Item("SELECT NEXT VALUE FOR", "", () => _ = Script(DbScriptKind.NextValue, false));
+                break;
+            default:
+                Item(L.T("Tampilkan definisi"), G.Code, () => _ = OpenDefinition(ws, db, o));
+                break;
+        }
+        return menu;
+    }
+
+    /// <summary>Definisi objek di tab SQL baru (tab database baru di bar atas, koneksi yang sama). Bisa disalin & diubah.</summary>
+    private async Task OpenDefinition(DbWorkspace ws, string db, DbObject o)
+    {
+        if (await ws.ObjectDefinition(db, o) is not { } sql) return;
+        var tab = ws.CloneWithSql(db, sql.Replace("\r\n", "\r").Replace('\n', '\r'));
+        tab.Caption = ShownName(ws, o.Schema, o.Name);
+        M.AddDbTab(tab);
     }
 
     private UIElement Main(DbWorkspace ws)
@@ -357,7 +668,8 @@ internal sealed class DatabasePage : PageBase
         var actions = Ui.Row(6,
             ws.Running ? new ProgressRing { Width = 16, Height = 16, IsActive = true } : null,
             Ui.IconBtn(G.Refresh, L.T("Muat ulang"), () => _ = ws.Refresh()),
-            ws.ShownResult is { Columns.Length: > 0 } ? Ui.Secondary(L.T("Ekspor CSV"), G.Export, () => _ = ExportCsv(ws)) : null);
+            ws.ShownResult is { Columns.Length: > 0 } ? Ui.Secondary(L.T("Ekspor CSV"), G.Export, () => _ = ExportCsv(ws))
+                .With(b => { if (ws.CurrentTab == DbWorkspace.Tab.Sql && ws.Results.Length > 1) ToolTipService.SetToolTip(b, L.T("Ekspor hasil yang aktif (grid yang terakhir diklik)")); }) : null);
         var top = Ui.Columns("*,Auto", 8, crumbs, actions);
 
         // Tab
@@ -509,12 +821,19 @@ internal sealed class DatabasePage : PageBase
         _acPopup = null; _acList = null;
         var box = new TextBox
         {
-            Text = ws.Query, PlaceholderText = ws.Conn.Engine.Placeholder(), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            FontFamily = Theme.MonoFont, FontSize = 13, Height = 130, IsSpellCheckEnabled = false
+            PlaceholderText = ws.Conn.Engine.Placeholder(), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            FontFamily = Theme.MonoFont, FontSize = 13, IsSpellCheckEnabled = false
         };
+        // Teks diisi SETELAH AcceptsReturn = true: TextBox yang masih satu baris memotong teks di baris pertama
+        // (baris kedua dst. hilang dari editor setiap kali tab SQL digambar ulang, mis. setelah Run)
+        box.Text = ws.Query;
+        ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);
+        FitEditor(box);
+        box.SizeChanged += (s, e) => { if (e.PreviousSize.Width != e.NewSize.Width) FitEditor(box); };
         box.TextChanged += (_, _) =>
         {
             ws.Query = box.Text;
+            FitEditor(box);
             if (ws.UsesSqlTarget) RestartAdviceTimer();
             if (_acInserted != null && _acInserted == box.Text) { _acInserted = null; HideAutocomplete(); return; }
             _acInserted = null;
@@ -582,12 +901,12 @@ internal sealed class DatabasePage : PageBase
         ToolTipService.SetToolTip(runBtn, "F5 · Ctrl+Enter");
         runBtn.IsEnabled = !ws.Running && (!ws.UsesSqlTarget || ws.SqlTarget != null);
         _runBtn = runBtn;
-        UIElement status = ws.Result is { } r
-            ? Ui.Row(6, Ui.Text(r.Columns.Length == 0 ? (r.Affected is { } a ? L.T("{} baris terpengaruh", a) : L.T("Selesai")) : (L10n.English ? r.Rows.Length.ToString("N0") + " rows" : L.T("{} baris", r.Rows.Length.ToString("N0"))) + (r.Truncated ? " " + L.T("(dipotong)") : ""), 12.5, FontWeights.Medium),
-                Ui.Text($"· {r.ElapsedMs} ms", 12, fg: Theme.Text2))
-            : Ui.Text(L.T("Tulis query lalu tekan Jalankan"), 12, fg: Theme.Text2);
-        var bar = Ui.Columns("*,Auto,Auto", 8, status, hist, runBtn);
+        var status = StatusText(ws);
+        var multi = ws.Results.Length > 1;
+        var bar = multi ? Ui.Columns("*,Auto,Auto,Auto", 8, status, ResultModeSwitch(), hist, runBtn) : Ui.Columns("*,Auto,Auto", 8, status, hist, runBtn);
         UIElement result = ws.Result is { } res ? new ResultGrid(res) : new Border();
+        // Beberapa statement: bertumpuk seperti SSMS (bawaan), atau satu tab hasil per statement
+        if (multi) result = StackedResults ? StackedResultsView(ws) : Ui.Rows("Auto,*", 8, ResultTabs(ws), result);
         // F5 / Ctrl+Enter berlaku di seluruh area tab SQL (editor, dropdown target, tabel hasil)
         UIElement Scoped(FrameworkElement panel)
         {
@@ -619,6 +938,254 @@ internal sealed class DatabasePage : PageBase
         _targetNotes = Ui.Col(6);
         UpdateTargetUi();
         return Scoped(Ui.Rows("Auto,Auto,Auto,Auto,*", 8, target, _targetNotes, editorHost, bar, result));
+    }
+
+    // MARK: Hasil bertumpuk (seperti SSMS)
+
+    /// <summary>Hasil yang sedang ditata bertumpuk; lipatan & tinggi grid diingat selama hasilnya sama.</summary>
+    private StatementResult[]? _stackFor;
+    private readonly HashSet<int> _collapsed = [];
+    private readonly Dictionary<int, double> _weights = [];
+    private const double MinGridHeight = 120;
+    private const double StripHeight = 20;
+    /// <summary>Tinggi area hasil bertumpuk terakhir (untuk ukuran awal saat digambar ulang).</summary>
+    private double _stackHeight = 420;
+    private const double SplitterHeight = 6;
+
+    private static bool StackedResults => Settings.Bool(Settings.DbResultsStacked, true);
+
+    /// <summary>Teks status di samping tombol Jalankan: total baris semua hasil, waktu, jumlah hasil.</summary>
+    private static UIElement StatusText(DbWorkspace ws)
+    {
+        if (ws.Result is not { } r) return Ui.Text(L.T("Tulis query lalu tekan Jalankan"), 12, fg: Theme.Text2);
+        if (ws.Results.Length <= 1)
+            return Ui.Row(6, Ui.Text(ResultSummary(r), 12.5, FontWeights.Medium), Ui.Text($"· {r.ElapsedMs} ms", 12, fg: Theme.Text2));
+        // Beberapa hasil: total baris semua SELECT (SSMS juga menjumlahkan), atau baris terpengaruh bila tidak ada SELECT
+        var sets = ws.Results.Where(x => x.Result.Columns.Length > 0).ToList();
+        string rows;
+        if (sets.Count > 0)
+        {
+            var total = sets.Sum(x => (long)x.Result.Rows.Length);
+            rows = (L10n.English ? total.ToString("N0") + " rows" : L.T("{} baris", total.ToString("N0"))) + (sets.Any(x => x.Result.Truncated) ? " " + L.T("(dipotong)") : "");
+        }
+        else
+        {
+            var affected = ws.Results.Sum(x => (long)(x.Result.Affected ?? 0));
+            rows = L.T("{} baris terpengaruh", affected);
+        }
+        var ok = ws.Error == null;
+        return Ui.Row(6,
+            Ui.Icon(ok ? G.Check : G.Warning, 12, Theme.Brush(ok ? Theme.Green : Theme.Orange)),
+            Ui.Text(ok ? L.T("Query berhasil dijalankan") : L.T("Query selesai dengan error"), 12.5, FontWeights.Medium),
+            Ui.Text("· " + rows, 12.5, FontWeights.Medium),
+            Ui.Text($"· {ws.ScriptMs} ms", 12, fg: Theme.Text2),
+            Ui.Text("· " + L.T("{} hasil", ws.Results.Length), 12, fg: Theme.Text2));
+    }
+
+    /// <summary>Sakelar kecil "Tampilan hasil: Bertumpuk / Tab" (hanya bila hasil lebih dari satu).</summary>
+    private UIElement ResultModeSwitch()
+    {
+        var stacked = StackedResults;
+        Button Chip(string text, bool on, bool value)
+        {
+            var b = Ui.Plain(Ui.Text(text, 11.5, on ? FontWeights.SemiBold : FontWeights.Normal, on ? Theme.Text : Theme.Text2),
+                () => { if (StackedResults == value) return; Settings.Set(Settings.DbResultsStacked, value); RenderWorkspace(); }, new Thickness(8, 3, 8, 3));
+            b.Background = on ? Theme.Ink(0.1) : null;
+            b.CornerRadius = new CornerRadius(6);
+            return b;
+        }
+        var seg = Ui.Row(2, Chip(L.T("Bertumpuk"), stacked, true), Chip(L.T("Tab"), !stacked, false));
+        var box = new Border { Child = seg, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), BorderBrush = Theme.Ink(0.1), BorderThickness = new Thickness(1) };
+        return Ui.Row(6, Ui.Text(L.T("Tampilan hasil:"), 11.5, fg: Theme.Text2), box).With(r => r.VerticalAlignment = VerticalAlignment.Center);
+    }
+
+    /// <summary>Semua hasil bertumpuk dari atas ke bawah, masing-masing dengan grid sendiri. Tinggi dibagi rata;
+    /// pemisah di antara grid bisa diseret (min. 120 px per grid). Kalau tidak muat, area hasil bisa di-scroll.
+    /// Grid yang dilipat tidak dibuat sama sekali.</summary>
+    private UIElement StackedResultsView(DbWorkspace ws)
+    {
+        var results = ws.Results;
+        if (!ReferenceEquals(_stackFor, results))
+        {
+            _stackFor = results;
+            _collapsed.Clear();
+            _weights.Clear();
+        }
+        var grid = new Grid();
+        // Indeks baris grid untuk tiap hasil (null = hasil tanpa kolom / dilipat → tinggi otomatis)
+        var gridRows = new RowDefinition?[results.Length];
+        var frames = new List<Border>();
+
+        for (var i = 0; i < results.Length; i++)
+        {
+            var idx = i;
+            var sr = results[i];
+            var hasRows = sr.Result.Columns.Length > 0;
+            var collapsed = _collapsed.Contains(i);
+
+            if (i > 0)
+            {
+                // Pemisah: bisa diseret bila hasil di atas & di bawahnya sama-sama grid yang terbuka
+                grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(SplitterHeight) });
+                var splitter = new RowSplitter();
+                splitter.Children.Add(new Border { Height = 2, CornerRadius = new CornerRadius(1), Width = 40, Background = Theme.Ink(0.15), HorizontalAlignment = HorizontalAlignment.Center });
+                Grid.SetRow(splitter, grid.RowDefinitions.Count - 1);
+                grid.Children.Add(splitter);
+                HookSplitter(splitter, grid, gridRows, i);
+            }
+
+            // Strip tipis: "Hasil 1 · 1.155 baris", tombol lipat, Ekspor CSV (teks query hanya ada di editor)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var fold = Ui.IconBtn(collapsed ? G.ChevronRight : G.ChevronDown, collapsed ? L.T("Buka hasil ini") : L.T("Lipat hasil ini"), () =>
+            {
+                if (!_collapsed.Remove(idx)) _collapsed.Add(idx);
+                RenderWorkspace();
+            }, size: 9);
+            fold.Padding = new Thickness(3);
+            var export = hasRows ? Ui.IconBtn(G.Export, L.T("Ekspor CSV hasil ini"), () => _ = ExportCsv(sr.Result, ws.SelectedTable?.Name ?? L.T("hasil") + $"-{idx + 1}"), size: 10) : null;
+            if (export != null) export.Padding = new Thickness(3);
+            var active = idx == ws.ResultIndex && results.Length > 1;
+            var strip = Ui.Columns("Auto,Auto,*,Auto", 6, fold,
+                Ui.Text(L.T("Hasil {}", idx + 1), 11.5, FontWeights.SemiBold, active ? Theme.AccentBrush : Theme.Text2),
+                Ui.Text("· " + ResultSummary(sr.Result), 11, fg: Theme.Text3),
+                export);
+            strip.Height = StripHeight;
+            strip.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetRow(strip, grid.RowDefinitions.Count - 1);
+            grid.Children.Add(strip);
+
+            if (collapsed) continue;
+            // Grid hasil (pembuat grid yang sama dengan tampilan tunggal)
+            var row = hasRows
+                ? new RowDefinition { Height = new GridLength(_weights.TryGetValue(i, out var w) ? w : 1, GridUnitType.Star), MinHeight = MinGridHeight }
+                : new RowDefinition { Height = GridLength.Auto };
+            grid.RowDefinitions.Add(row);
+            if (hasRows) gridRows[i] = row;
+            var rg = new ResultGrid(sr.Result);
+            rg.Activated += () =>
+            {
+                // Grid yang terakhir diklik = hasil aktif (untuk tombol Ekspor CSV di kanan atas)
+                if (ws.ResultIndex == idx) return;
+                ws.SetActiveResult(idx);
+                foreach (var f in frames) f.BorderBrush = null;
+                if (idx < frames.Count && frames[idx] is { } fr) fr.BorderBrush = Theme.AccentBrush;
+            };
+            var frame = new Border { Child = rg, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(11), BorderBrush = active ? Theme.AccentBrush : null };
+            while (frames.Count < i) frames.Add(new Border());
+            frames.Add(frame);
+            Grid.SetRow(frame, grid.RowDefinitions.Count - 1);
+            grid.Children.Add(frame);
+        }
+
+        // Tinggi minimal semua bagian; kalau lebih tinggi dari area hasil, area hasil di-scroll
+        var openGrids = gridRows.Count(r => r != null);
+        var autoParts = results.Length * StripHeight + (results.Length - 1) * SplitterHeight
+            + results.Where((r, i) => r.Result.Columns.Length == 0 && !_collapsed.Contains(i)).Count() * 70;
+        var needed = autoParts + openGrids * MinGridHeight;
+        var scroll = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Enabled, HorizontalScrollMode = ScrollMode.Disabled };
+        // Tinggi langsung diisi (tinggi area hasil terakhir): tanpa ini pengukuran pertama memberi tinggi tak terbatas
+        // dan setiap grid membuat SEMUA barisnya sekaligus (berat untuk hasil ribuan baris)
+        grid.Height = Math.Max(_stackHeight, needed);
+        scroll.SizeChanged += (s, e) =>
+        {
+            _stackHeight = e.NewSize.Height;
+            grid.Height = Math.Max(e.NewSize.Height, needed);
+        };
+        // Semua grid dilipat: tumpuk di atas, tidak perlu mengisi tinggi
+        if (openGrids == 0) grid.VerticalAlignment = VerticalAlignment.Top;
+        return scroll;
+    }
+
+    /// <summary>Seret pemisah: ubah tinggi grid terbuka terdekat di atas & di bawahnya (bobot Star = tinggi px saat ini).</summary>
+    private void HookSplitter(RowSplitter splitter, Grid grid, RowDefinition?[] gridRows, int below)
+    {
+        RowDefinition? Above() { for (var k = below - 1; k >= 0; k--) if (gridRows[k] != null) return gridRows[k]; return null; }
+        RowDefinition? Below() { for (var k = below; k < gridRows.Length; k++) if (gridRows[k] != null) return gridRows[k]; return null; }
+        double startY = 0, hA = 0, hB = 0;
+        RowDefinition? a = null, b = null;
+        var dragging = false;
+        splitter.PointerPressed += (s, e) =>
+        {
+            a = Above(); b = Below();
+            if (a == null || b == null || !e.GetCurrentPoint(splitter).Properties.IsLeftButtonPressed) return;
+            e.Handled = true;
+            dragging = true;
+            startY = e.GetCurrentPoint(grid).Position.Y;
+            // Bobot semua grid = tinggi sekarang, supaya grid lain tidak ikut berubah saat diseret
+            foreach (var r in gridRows) if (r != null) r.Height = new GridLength(Math.Max(1, r.ActualHeight), GridUnitType.Star);
+            hA = a.ActualHeight; hB = b.ActualHeight;
+            splitter.CapturePointer(e.Pointer);
+        };
+        splitter.PointerMoved += (s, e) =>
+        {
+            if (!dragging || a == null || b == null) return;
+            e.Handled = true;
+            var dy = e.GetCurrentPoint(grid).Position.Y - startY;
+            var total = hA + hB;
+            var na = Math.Clamp(hA + dy, MinGridHeight, Math.Max(MinGridHeight, total - MinGridHeight));
+            a.Height = new GridLength(na, GridUnitType.Star);
+            b.Height = new GridLength(Math.Max(MinGridHeight, total - na), GridUnitType.Star);
+        };
+        void Stop(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+        {
+            if (!dragging) return;
+            dragging = false;
+            splitter.ReleasePointerCapture(e.Pointer);
+            e.Handled = true;
+            // Ingat bobot supaya tetap sama setelah tampilan digambar ulang
+            for (var k = 0; k < gridRows.Length; k++) if (gridRows[k] is { } r) _weights[k] = r.Height.Value;
+        }
+        splitter.PointerReleased += (s, e) => Stop(e);
+        splitter.PointerCaptureLost += (s, e) => dragging = false;
+    }
+
+    private async Task ExportCsv(QueryResult r, string name)
+    {
+        if (r.Columns.Length == 0) return;
+        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = name };
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.Window!.Hwnd);
+        picker.FileTypeChoices.Add("CSV", [".csv"]);
+        var f = await picker.PickSaveFileAsync();
+        if (f == null) return;
+        await File.WriteAllTextAsync(f.Path, DbWorkspace.ToCsv(r), new System.Text.UTF8Encoding(true));
+        M.Flash(L.T("Disimpan ke {}", f.Name));
+    }
+
+    private static string ResultSummary(QueryResult r) =>
+        r.Columns.Length == 0
+            ? (r.Affected is { } a ? L.T("{} baris terpengaruh", a) : L.T("Selesai"))
+            : (L10n.English ? r.Rows.Length.ToString("N0") + " rows" : L.T("{} baris", r.Rows.Length.ToString("N0"))) + (r.Truncated ? " " + L.T("(dipotong)") : "");
+
+    /// <summary>Pilihan hasil per statement: "1 · SELECT d_cc_… · 12 baris", "2 · UPDATE … · 3 baris terpengaruh".</summary>
+    private static UIElement ResultTabs(DbWorkspace ws)
+    {
+        var row = Ui.Row(6);
+        for (var i = 0; i < ws.Results.Length; i++)
+        {
+            var idx = i;
+            var sr = ws.Results[i];
+            var on = idx == ws.ResultIndex;
+            var sql = System.Text.RegularExpressions.Regex.Replace(sr.Sql, @"\s+", " ").Trim();
+            var label = sql.Length > 42 ? sql[..42] + "…" : sql;
+            var isRows = sr.Result.Columns.Length > 0;
+            var chip = Ui.Plain(Ui.Row(6,
+                    Ui.Icon(isRows ? G.Table : G.Bolt, 11, on ? Theme.AccentBrush : Theme.Text3),
+                    Ui.Text($"{idx + 1}", 12, FontWeights.SemiBold, on ? Theme.Text : Theme.Text2),
+                    Ui.Text(label, 12, fg: on ? Theme.Text : Theme.Text2, mono: true).With(t => { t.MaxWidth = 300; t.TextTrimming = TextTrimming.CharacterEllipsis; }),
+                    Ui.Text("· " + ResultSummary(sr.Result), 11.5, fg: Theme.Text3)),
+                () => ws.ShowResult(idx), new Thickness(10, 5, 10, 5));
+            chip.Background = on ? Theme.Ink(0.08) : null;
+            chip.BorderBrush = on ? Theme.AccentBrush : Theme.Ink(0.08);
+            chip.BorderThickness = new Thickness(1);
+            chip.CornerRadius = new CornerRadius(8);
+            ToolTipService.SetToolTip(chip, sr.Sql.Length > 600 ? sr.Sql[..600] + "…" : sr.Sql);
+            row.Children.Add(chip);
+        }
+        return new ScrollViewer
+        {
+            Content = row, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled,
+            VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 0, 4)
+        };
     }
 
     /// <summary>Baris "Database": tombol target (daftarnya bisa dicari) + jumlah tabel & cara pakai saran.</summary>
@@ -763,11 +1330,55 @@ internal sealed class DatabasePage : PageBase
                 if (!ok) return;
             }
         }
-        await ws.Run();
+        // Seperti SSMS: ada teks yang diblok → jalankan yang diblok saja; tidak ada → seluruh isi editor.
+        // Teks di editor tidak diubah.
+        var selected = _sqlBox is { SelectionLength: > 0 } b && b.SelectedText.Trim().Length > 0 ? b.SelectedText : null;
+        await ws.Run(selected);
+    }
+
+    /// <summary>Tinggi editor mengikuti jumlah baris: minimal 3, maksimal 8 baris (lebih dari itu di-scroll).
+    /// Baris panjang yang terlipat ikut dihitung.</summary>
+    private void FitEditor(TextBox box)
+    {
+        var (w, h) = MonoMetrics(box);
+        var cols = box.ActualWidth > 40 ? Math.Max(10, (int)((box.ActualWidth - 22) / w)) : int.MaxValue;
+        var lines = 0;
+        foreach (var line in box.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+            lines += Math.Max(1, (int)Math.Ceiling(line.Length / (double)cols));
+        var target = Math.Clamp(lines, 3, 8) * h + 14;
+        if (Math.Abs(box.Height - target) > 0.5 || double.IsNaN(box.Height)) box.Height = target;
     }
 
     /// <summary>Satu baris saran tabel. <c>Db</c> = database tempat tabel itu (null = database yang sedang dipakai).</summary>
-    private sealed record AcItem(string Schema, string Name, bool IsView, ulong? Rows, string? Db, bool ShowDb);
+    private sealed record AcItem(string Schema, string Name, bool IsView, ulong? Rows, string? Db, bool ShowDb, string? ColType = null, string? Table = null)
+    {
+        public bool IsColumn => ColType != null;
+    }
+
+    /// <summary>Kata sebelum posisi kolom: setelah kata ini yang diketik biasanya nama kolom.</summary>
+    private static readonly string[] ColumnWords =
+    [
+        "select", "where", "and", "or", "on", "set", "by", "having", "when", "then", "else", "not", "distinct", "top", "case",
+        "between", "in", "like", "is", "returning", "output",
+    ];
+
+    /// <summary>Teks sebelum kata yang diketik berada di tempat nama kolom? Kata kunci/tanda baca terakhir
+    /// (WHERE, AND, ON, SELECT, koma, =, (, …) menentukan; setelah `alias.` selalu ya.</summary>
+    private static bool ColumnContext(string before, bool afterDot)
+    {
+        if (afterDot) return true;
+        var i = before.Length;
+        while (i > 0 && char.IsWhiteSpace(before[i - 1])) i--;
+        if (i == 0) return false;
+        var c = before[i - 1];
+        if (c is ',' or '(' or '=' or '<' or '>' or '+' or '-' or '*' or '/') return true;
+        var end = i;
+        while (i > 0 && (char.IsLetterOrDigit(before[i - 1]) || before[i - 1] == '_')) i--;
+        var w = before[i..end].ToLowerInvariant();
+        return ColumnWords.Contains(w);
+    }
+
+    private int _colSeq;
 
     /// <summary>Schema yang tidak perlu ditulis di depan nama tabel (default engine, atau sama dengan nama database di MySQL).</summary>
     private static bool PlainSchema(AcItem t) => t.Schema is "" or "dbo" or "public" or "main" || (t.Db != null && t.Schema == t.Db);
@@ -821,7 +1432,17 @@ internal sealed class DatabasePage : PageBase
             while (p > 0 && (char.IsLetterOrDigit(prefix[p - 1]) || prefix[p - 1] is '_' or '[' or ']' or '`' or '"')) p--;
             prefix = prefix[..p];
         }
-        if (word.Length < 2 || !TableContext(prefix)) { HideAutocomplete(); return; }
+        var dotBefore = start > 0 && text[start - 1] == '.';
+        if (!TableContext(prefix) || (dotBefore && word.Length == 0))
+        {
+            // Bukan tempat nama tabel: saran nama kolom dari tabel di query (setelah WHERE, SELECT, ON, alias., …)
+            if (ws.Conn.Engine.IsSql() && ColumnContext(prefix, dotBefore) && (word.Length >= 1 || dotBefore))
+                _ = UpdateColumnAutocomplete(ws, box, text, start, caret, word);
+            else HideAutocomplete();
+            return;
+        }
+        _colSeq++;
+        if (word.Length < 2) { HideAutocomplete(); return; }
 
         List<AcItem> matches = [];
         if (ws.UsesSqlTarget)
@@ -864,6 +1485,13 @@ internal sealed class DatabasePage : PageBase
         };
         DrawAutocomplete();
 
+        PlacePopup(box, text, start);
+    }
+
+    /// <summary>Buka daftar saran tepat di bawah kata yang diketik.</summary>
+    private void PlacePopup(TextBox box, string text, int start)
+    {
+        if (_acPopup == null) return;
         // Editor pakai font monospace, jadi posisi kursor bisa dihitung dari jumlah karakter
         var (w, h) = MonoMetrics(box);
         var cols = Math.Max(10, (int)((box.ActualWidth - 18) / w));
@@ -878,6 +1506,43 @@ internal sealed class DatabasePage : PageBase
         _acPopup.IsOpen = true;
     }
 
+    /// <summary>Saran kolom (dimuat dari server sekali per tabel, lalu dari cache). Hasil yang datang setelah
+    /// teks berubah lagi dibuang.</summary>
+    private async Task UpdateColumnAutocomplete(DbWorkspace ws, TextBox box, string text, int start, int caret, string word)
+    {
+        var seq = ++_colSeq;
+        // Tunggu sebentar: saat mengetik cepat, hanya kata terakhir yang dicarikan sarannya
+        await Task.Delay(120);
+        if (seq != _colSeq) return;
+        var hits = await ws.SuggestColumns(text, caret, word);
+        if (seq != _colSeq || box.Text != text || _acPopup == null || _acList == null) return;
+        if (hits.Length == 0 || (hits.Length == 1 && hits[0].Name.Equals(word, StringComparison.OrdinalIgnoreCase)))
+        {
+            HideAutocomplete();
+            return;
+        }
+        var multiTable = hits.Select(h => h.Table).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+        _acItems = hits.Select(h => new AcItem("", h.Name, false, null, multiTable ? (h.Alias ?? h.Table) : null, multiTable, h.DataType, h.Table)).ToList();
+        _acIndex = 0;
+        _acAccept = t =>
+        {
+            var current = box.Text;
+            if (current.Length < caret || current[..start] != text[..start]) current = text;
+            var after = caret <= current.Length ? current[caret..] : "";
+            var name = NeedsQuote(t.Name) ? (ws.Conn.Engine == DbEngine.Sqlserver ? $"[{t.Name.Replace("]", "]]")}]" : ws.Conn.Engine is DbEngine.Mysql or DbEngine.Mariadb ? $"`{t.Name}`" : $"\"{t.Name}\"") : t.Name;
+            var updated = current[..start] + name + after;
+            HideAutocomplete();
+            _acInserted = updated;
+            box.Text = updated;
+            box.SelectionStart = start + name.Length;
+            box.Focus(FocusState.Programmatic);
+        };
+        DrawAutocomplete();
+        PlacePopup(box, text, start);
+    }
+
+    private static bool NeedsQuote(string n) => n.Length == 0 || !(char.IsLetter(n[0]) || n[0] == '_') || n.Any(c => !(char.IsLetterOrDigit(c) || c == '_'));
+
     /// <summary>Gambar ulang isi daftar saran (dipakai lagi saat panah atas/bawah menggeser pilihan).</summary>
     private void DrawAutocomplete()
     {
@@ -887,9 +1552,9 @@ internal sealed class DatabasePage : PageBase
         {
             var t = _acItems[i];
             var sel = i == _acIndex;
-            var name = PlainSchema(t) ? t.Name : $"{t.Schema}.{t.Name}";
+            var name = t.IsColumn || PlainSchema(t) ? t.Name : $"{t.Schema}.{t.Name}";
             var mark = new Border { Width = 3, CornerRadius = new CornerRadius(2), Background = sel ? Theme.AccentBrush : null };
-            var rows = Ui.Text(t.Rows?.ToString("N0", new CultureInfo(L10n.English ? "en-US" : "id-ID")) ?? "", 11.5, fg: Theme.Text3);
+            var rows = Ui.Text(t.IsColumn ? t.ColType! : t.Rows?.ToString("N0", new CultureInfo(L10n.English ? "en-US" : "id-ID")) ?? "", 11.5, fg: Theme.Text3, mono: t.IsColumn);
             rows.HorizontalAlignment = HorizontalAlignment.Right;
             // Badge database: tabel dari database lain, atau nama tabel yang ada di beberapa database
             Border? badge = null;
@@ -901,7 +1566,7 @@ internal sealed class DatabasePage : PageBase
                 ToolTipService.SetToolTip(badge, t.Db);
             }
             var line = Ui.Columns("3,Auto,*,Auto,Auto", 8, mark,
-                Ui.Icon(t.IsView ? G.Eye : G.Table, 12, sel ? Theme.AccentBrush : Theme.Text3),
+                Ui.Icon(t.IsColumn ? "" : t.IsView ? G.Eye : G.Table, 12, sel ? Theme.AccentBrush : Theme.Text3),
                 Ui.Text(name, 12.5, fg: Theme.Text, mono: true),
                 badge,
                 rows);
@@ -999,12 +1664,6 @@ internal sealed class DatabasePage : PageBase
     private async Task ExportCsv(DbWorkspace ws)
     {
         if (ws.ShownResult is not { } r || r.Columns.Length == 0) return;
-        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = (ws.SelectedTable?.Name ?? L.T("hasil")) };
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.Window!.Hwnd);
-        picker.FileTypeChoices.Add("CSV", [".csv"]);
-        var f = await picker.PickSaveFileAsync();
-        if (f == null) return;
-        await File.WriteAllTextAsync(f.Path, DbWorkspace.ToCsv(r), new System.Text.UTF8Encoding(true));
-        M.Flash(L.T("Disimpan ke {}", f.Name));
+        await ExportCsv(r, ws.SelectedTable?.Name ?? L.T("hasil"));
     }
 }

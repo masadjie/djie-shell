@@ -90,8 +90,12 @@ final class AppModel {
     var teamInvites: [TeamInvite] = []
     var teamBusy = false
     var teamError: String?
-    /// Koneksi database yang sedang dibuka di workspace.
+    /// Koneksi database yang sedang dibuka di workspace (tab database aktif; nil = daftar koneksi).
     var dbWorkspace: DbWorkspace?
+    /// Koneksi database yang terbuka sebagai tab di bar atas (seperti tab SSH).
+    var dbTabs: [DbWorkspace] = []
+    /// Tab database sedang tampil (bukan tab SSH / halaman lain).
+    var dbTabActive: Bool { activeSessionID == nil && section == .database && dbWorkspace != nil }
     var accountEmail: String?
     var pendingAccountEmail: String?
     /// Vault terenkripsi yang diunduh dari Drive saat login di perangkat baru.
@@ -538,6 +542,7 @@ final class AppModel {
         vault = nil
         hosts = []; keys = []; snippets = []; forwards = []; logs = []; databases = []
         dbWorkspace = nil
+        dbTabs = []
         dashboard.reset()
         admin.close()
         Task { await admin.select(nil, model: self) }
@@ -849,19 +854,53 @@ final class AppModel {
     }
 
     func delete(_ db: DbConnection) {
+        for ws in dbTabs where ws.conn.id == db.id { closeDatabase(ws) }
         if dbWorkspace?.conn.id == db.id { dbWorkspace = nil }
         try? vault?.deleteDatabase(id: db.id)
         changed()
     }
 
-    func openDatabase(_ db: DbConnection) async {
+    /// Buka koneksi database sebagai tab di bar atas. Sudah terbuka → pindah ke tab itu (kecuali `duplicate`).
+    func openDatabase(_ db: DbConnection, duplicate: Bool = false) async {
+        if !duplicate, let open = dbTabs.first(where: { $0.conn.id == db.id && $0.caption == nil }) {
+            activateDb(open)
+            if case .failed = open.status { await open.connect(ssh: sshTarget(forId: db.sshHostId)) }
+            return
+        }
         let ws = DbWorkspace(conn: db)
         withAnimation(.djie) {
             section = .database
             activeSessionID = nil
+            dbTabs.append(ws)
             dbWorkspace = ws
         }
         await ws.connect(ssh: sshTarget(forId: db.sshHostId))
+    }
+
+    /// Tampilkan tab database.
+    func activateDb(_ ws: DbWorkspace) {
+        withAnimation(.djieSnappy) {
+            section = .database
+            activeSessionID = nil
+            dbWorkspace = ws
+        }
+    }
+
+    /// Tab database yang sudah tersambung (mis. definisi objek di tab SQL baru).
+    func addDbTab(_ ws: DbWorkspace) {
+        withAnimation(.djieSnappy) { dbTabs.append(ws) }
+        activateDb(ws)
+    }
+
+    /// Tutup tab database. Tab aktif ditutup → pindah ke tab database sebelahnya, atau ke daftar koneksi.
+    func closeDatabase(_ ws: DbWorkspace) {
+        guard let i = dbTabs.firstIndex(where: { $0 === ws }) else { return }
+        withAnimation(.djieSnappy) {
+            dbTabs.remove(at: i)
+            if dbWorkspace === ws {
+                dbWorkspace = dbTabs.isEmpty ? nil : dbTabs[min(i, dbTabs.count - 1)]
+            }
+        }
     }
 
     /// Target SSH dari host tersimpan (untuk tunnel database & SFTP).

@@ -8,6 +8,29 @@ Indonesian version: [CHANGELOG.md](CHANGELOG.md) · Latest download: [Releases](
 
 ## [Unreleased]
 
+### New
+- **🪟 Terminal Workspace** — arrange several SSH sessions and local terminals in one tab with split panes. Open it from **+ → New workspace**; double-click the tab title to rename it. Panes split right/down with no fixed limit, with quick presets for 1, 2 columns, 2 rows, 2×2, and 3 columns. Dividers can be dragged (at least ~200 px per pane, double-click to even out). An empty pane shows a host picker with search plus PowerShell & CMD. Each pane header shows the host name, "ssh, user", a status dot, and Broadcast, Maximize, and Close buttons; the focused pane is highlighted. The same host can be open in two panes as separate sessions (Windows)
+- **🧲 Drag-and-drop docking** — drag a tab onto the left/right/top/bottom edge of a pane to split it, or onto the middle to swap contents; drop zones show while dragging. Drag a tab onto another tab's terminal to turn both into a Workspace, or onto a Workspace tab to add it there. Pane headers can be dragged onto another pane, or onto the tab bar to become a regular tab again. Connections are never dropped while sessions move (Windows)
+- **⌨️ Workspace shortcuts** — Ctrl+Shift+D / Ctrl+Shift+E split right / down with the same host, Alt+arrows move focus between panes, Ctrl+Shift+Enter maximizes or restores a pane, Ctrl+Shift+W closes a pane (Windows)
+- **📣 Broadcast with safeguards** — type once and send to **all panes** or only **selected panes** (the broadcast button in each pane header). Panes taking part get an orange outline and a BROADCAST label, and a warning bar above the workspace names the target servers. Risky commands such as `rm -rf`, `shutdown`, `reboot`, `mkfs`, or `dd if=` ask for confirmation before they are sent, including ones recalled from history. Broadcast turns itself off when the workspace closes (Windows)
+- **💾 Save & open Workspaces** — save the layout and the host in each pane, then open it again from the **+** menu; sessions reconnect, and with more than 6 sessions you're asked first (connect all, or layout only). Only the layout & host references are saved — no passwords or terminal contents (Windows)
+- **📑 Several query results at once** — multiple statements (SELECT, UPDATE, DELETE, INSERT) in the SQL tab run in order, with results stacked or as one tab per result. Each result has a thin "Result 1 · 1,155 rows" strip with its own collapse and Export CSV buttons; the strip is hidden when there is only one result (core, macOS, Windows, Linux & iOS)
+- **🗂️ SSMS-style object folders** — the database tree shows Tables, Views, Programmability (Stored Procedures, Functions, …), Types, Sequences, and more, with object counts; right-click to view the definition (CREATE …) or script a SELECT TOP / EXEC (core, macOS, Windows & Linux)
+- **💡 Column suggestions after WHERE** — while typing a condition, suggestions list the columns of the tables in the query, with their types (core, macOS, Windows, Linux & iOS)
+- **Database tabs in the top bar** — database connections open as tabs from the **+** button, next to terminal tabs (macOS, Windows & Linux)
+- **Roomier result grid** — drag to resize columns (double-click to fit contents), and copy a block of cells with Ctrl+C / ⌘C or right-click → Copy (macOS, Windows, Linux & iOS)
+
+### Changed
+- **Split becomes Workspace** — the Split button on a tab now turns that tab into a Workspace, so it is no longer limited to 4 panes; **Split & broadcast** from the Dashboard can open up to 9 servers at once (Windows)
+- **SQL editor grows with its content** — 3 to ~8 lines, then it scrolls; the text stays as it was after running, and Run executes the selected text if there is any, otherwise the whole editor (macOS, Windows, Linux & iOS)
+- **Clicking a result cell no longer copies it** — a click only selects; copy with Ctrl+C or right-click → Copy (Windows)
+
+### Fixed
+- **Second line of a query vanished after F5** — queries of two or more lines now stay intact in the SQL editor and the snippet editor (Windows)
+- **SQL Server dates display correctly** — `datetime`, `date`, `time`, and `datetimeoffset` values now show the way SSMS shows them, e.g. `2026-07-28 14:36:56.197` (core, macOS, Windows, Linux & iOS)
+- **Database tree no longer sluggish** — expanding a database or the Stored Procedures/Functions folders redraws only the tree, not the whole page; SQL Server folder counts are fetched in one query instead of one per folder (core & Windows)
+- **Large result grids are lighter** — rows that aren't visible are no longer all created, and column suggestions wait for a pause in typing (Windows)
+
 ## [0.5.7] — 2026-12-09
 
 ### New

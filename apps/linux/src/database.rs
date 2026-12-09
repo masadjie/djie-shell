@@ -3,13 +3,17 @@
 //! dengan pencarian, editor SQL, ekspor CSV, serta backup & restore (.gz). Semua lewat DbSession core.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use adw::prelude::*;
-use djie_core::{CatalogHit, DbConnection, DbEngine, DbFilter, DbSession, DbTable, QueryResult, SqlTargetAction, SqlTargetAdvice, TransferProgress};
+use djie_core::{
+    CatalogHit, ColumnHit, DbConnection, DbEngine, DbFilter, DbFolder, DbObject, DbObjectKind, DbScriptKind, DbSession, DbTable, FolderCount, QueryResult,
+    SqlTargetAction, SqlTargetAdvice, StatementResult, TransferProgress,
+};
 use gtk::{gdk, gio, glib};
 
 use crate::ctx::{self, Ctx};
@@ -145,7 +149,12 @@ fn table_context(before: &str) -> bool {
     false
 }
 
-fn title(c: &DbConnection) -> String {
+/// Nama layanan database (mis. "PostgreSQL", "SQL Server") untuk menu "+".
+pub fn engine_name(c: &DbConnection) -> &'static str {
+    preset_for(c).name
+}
+
+pub fn title(c: &DbConnection) -> String {
     if !c.label.trim().is_empty() {
         c.label.clone()
     } else if c.engine == DbEngine::Sqlite {
@@ -599,7 +608,18 @@ struct Work {
     data_status: gtk::Label,
     data_search: gtk::SearchEntry,
     sql: gtk::TextView,
-    sql_grid: ResultGrid,
+    /// Area hasil tab SQL: bertumpuk (seperti SSMS) atau tab.
+    sql_results: gtk::Box,
+    /// Hasil query terakhir, satu per statement.
+    results: RefCell<Vec<StatementResult>>,
+    /// Hasil aktif (diekspor tombol Ekspor CSV di bilah atas): grid yang terakhir diklik.
+    active_result: Cell<usize>,
+    /// Label "Hasil N" per grid (penanda grid aktif).
+    result_labels: RefCell<Vec<gtk::Label>>,
+    /// Pilihan tampilan hasil: Bertumpuk / Tab.
+    stacked_btn: gtk::ToggleButton,
+    tab_btn: gtk::ToggleButton,
+    view_switch: gtk::Box,
     sql_status: gtk::Label,
     views: adw::ViewStack,
     // ---- Target database tab SQL (SQL Server / MySQL / MariaDB) ----
@@ -633,9 +653,40 @@ struct Work {
     ac_start: Cell<i32>,
     /// Perubahan teks oleh program (sisip hasil autocomplete, riwayat): jangan buka autocomplete.
     ac_quiet: Cell<bool>,
+    /// Saran kolom (setelah WHERE, SELECT, ON, alias., …); kosong = daftar berisi saran tabel.
+    ac_cols: RefCell<Vec<ColumnHit>>,
+    /// Nomor permintaan saran (hasil lama yang datang terlambat diabaikan).
+    ac_seq: Cell<u64>,
+    // ---- Folder objek ala SSMS (Tables, Views, Programmability, …) ----
+    /// Isi daftar kiri per baris (indeks baris ListBox).
+    side_rows: RefCell<Vec<SideRow>>,
+    /// Folder terbuka, kunci "db|Folder" (juga grup "db|Programmability", "db|FunctionsGroup", "db|TypesGroup").
+    open_folders: RefCell<HashSet<String>>,
+    folder_items: RefCell<HashMap<String, Vec<DbObject>>>,
+    folder_errors: RefCell<HashMap<String, String>>,
+    loading_folders: RefCell<HashSet<String>>,
+    /// Jumlah objek per folder, per database.
+    folder_counts: RefCell<HashMap<String, HashMap<DbFolder, FolderCount>>>,
+    /// Tab definisi objek: SQL & database yang ditaruh di editor setelah tersambung.
+    initial: RefCell<Option<(String, Option<String>)>>,
+}
+
+/// Satu baris di daftar kiri.
+#[derive(Clone)]
+enum SideRow {
+    Folder(String, Option<DbFolder>),
+    Table(DbTable),
+    Object(DbObject),
+    Other,
 }
 
 pub fn open(ctx: &Ctx, conn: &DbConnection) {
+    open_with(ctx, conn, None, None);
+}
+
+/// Buka koneksi di tab baru. `initial` = (SQL, database target) yang langsung ditaruh di editor SQL
+/// (mis. definisi objek), `caption` = judul tab (default: nama koneksi).
+fn open_with(ctx: &Ctx, conn: &DbConnection, initial: Option<(String, Option<String>)>, caption: Option<String>) {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).vexpand(true).build();
     let loading = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -657,7 +708,7 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
         session: RefCell::new(None),
         tables: RefCell::new(Vec::new()),
         table_list: gtk::ListBox::new(),
-        table_filter: gtk::SearchEntry::builder().placeholder_text(tr!("Cari tabel…")).build(),
+        table_filter: gtk::SearchEntry::builder().placeholder_text(if is_sql(conn.engine) { tr!("Cari tabel, view, SP...") } else { tr!("Cari tabel…") }).build(),
         db_select: gtk::DropDown::from_strings(&[]),
         databases: RefCell::new(Vec::new()),
         current: RefCell::new(None),
@@ -668,7 +719,13 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
         data_status: widgets::hint(""),
         data_search: gtk::SearchEntry::builder().placeholder_text(tr!("Cari di tabel ini (semua kolom)")).hexpand(true).build(),
         sql: gtk::TextView::builder().monospace(true).top_margin(8).bottom_margin(8).left_margin(10).right_margin(10).wrap_mode(gtk::WrapMode::WordChar).build(),
-        sql_grid: ResultGrid::new(),
+        sql_results: gtk::Box::builder().orientation(gtk::Orientation::Vertical).vexpand(true).build(),
+        results: RefCell::new(Vec::new()),
+        active_result: Cell::new(0),
+        result_labels: RefCell::new(Vec::new()),
+        stacked_btn: gtk::ToggleButton::builder().label(tr!("Bertumpuk")).active(!results_as_tabs()).build(),
+        tab_btn: gtk::ToggleButton::builder().label(tr!("Tab")).active(results_as_tabs()).build(),
+        view_switch: gtk::Box::new(gtk::Orientation::Horizontal, 0),
         sql_status: widgets::hint(&tr!("Tulis query lalu tekan Jalankan")),
         views: views.clone(),
         target: RefCell::new(None),
@@ -693,6 +750,15 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
         ac_hits: RefCell::new(Vec::new()),
         ac_start: Cell::new(0),
         ac_quiet: Cell::new(false),
+        ac_cols: RefCell::new(Vec::new()),
+        ac_seq: Cell::new(0),
+        side_rows: RefCell::new(Vec::new()),
+        open_folders: RefCell::new(HashSet::new()),
+        folder_items: RefCell::new(HashMap::new()),
+        folder_errors: RefCell::new(HashMap::new()),
+        loading_folders: RefCell::new(HashSet::new()),
+        folder_counts: RefCell::new(HashMap::new()),
+        initial: RefCell::new(initial),
     });
 
     // ---- Panel kiri: database + tabel ----
@@ -750,8 +816,11 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
         sqlv.append(&me.notes);
     }
     let frame = gtk::Frame::new(None);
-    frame.set_child(Some(&gtk::ScrolledWindow::builder().child(&me.sql).min_content_height(110).max_content_height(220).propagate_natural_height(true).build()));
-    me.sql.buffer().set_text(placeholder_query(conn.engine));
+    // Tinggi editor mengikuti isi: minimal ±3 baris, membesar sampai ±8 baris lalu scroll. Semua baris tetap di editor.
+    frame.set_child(Some(&gtk::ScrolledWindow::builder().child(&me.sql).min_content_height(72).max_content_height(170).propagate_natural_height(true).build()));
+    if me.initial.borrow().is_none() {
+        me.sql.buffer().set_text(placeholder_query(conn.engine));
+    }
     sqlv.append(&frame);
     let sbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     me.history_btn.set_visible(false);
@@ -767,7 +836,19 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
     me.sql_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     me.sql_status.set_xalign(0.0);
     sbar.append(&me.sql_status);
-    let sql_csv = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text(tr!("Ekspor hasil ke CSV")).build();
+    // Tampilan hasil multi-query: Bertumpuk / Tab
+    me.view_switch.add_css_class("linked");
+    me.view_switch.set_valign(gtk::Align::Center);
+    me.tab_btn.set_group(Some(&me.stacked_btn));
+    me.view_switch.append(&me.stacked_btn);
+    me.view_switch.append(&me.tab_btn);
+    me.view_switch.set_tooltip_text(Some(&tr!("Tampilan hasil")));
+    me.view_switch.set_visible(false);
+    sbar.append(&me.view_switch);
+    let sql_csv = gtk::Button::builder()
+        .icon_name("document-save-symbolic")
+        .tooltip_text(tr!("Ekspor CSV hasil yang aktif (grid yang terakhir diklik). Tiap grid juga punya tombol Ekspor CSV sendiri."))
+        .build();
     sql_csv.add_css_class("flat");
     sbar.append(&sql_csv);
     let run = me.run_btn.clone();
@@ -775,7 +856,7 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
     run.add_css_class("suggested-action");
     sbar.append(&run);
     sqlv.append(&sbar);
-    sqlv.append(&me.sql_grid.root);
+    sqlv.append(&me.sql_results);
     views.add_titled(&sqlv, Some("sql"), if is_sql(conn.engine) { "SQL" } else { "Query" }).set_icon_name(Some("utilities-terminal-symbolic"));
 
     let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -800,20 +881,13 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
     }
     {
         let m = me.clone();
-        me.table_list.connect_row_activated(move |_, row| {
-            let t = m.filtered_tables().get(row.index() as usize).cloned();
-            if let Some(t) = t {
-                if let Some(db) = m.sidebar_db() {
-                    m.follow_sidebar(&db);
-                }
-                *m.current.borrow_mut() = Some(t);
-                m.offset.set(0);
-                m.total.set(None);
-                m.columns.borrow_mut().clear();
-                m.data_search.set_text("");
-                m.views.set_visible_child_name("data");
-                m.load_page();
-            }
+        me.table_list.connect_row_activated(move |_, row| m.side_activate(row.index() as usize));
+    }
+    {
+        let m = me.clone();
+        me.stacked_btn.connect_toggled(move |b| {
+            set_results_as_tabs(!b.is_active());
+            m.render_results();
         });
     }
     {
@@ -859,8 +933,9 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
         });
         let m = me.clone();
         sql_csv.connect_clicked(move |_| {
-            let r = m.sql_grid.result.borrow().clone();
-            m.export_csv(r, "query".into());
+            let i = m.active_result.get();
+            let r = m.results.borrow().get(i).map(|s| s.result.clone()).filter(|r| !r.columns.is_empty());
+            m.export_csv(r, format!("query-{}", i + 1));
         });
         let m = me.clone();
         refresh.connect_clicked(move |_| m.refresh());
@@ -879,18 +954,21 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
                 m.run_sql();
                 return glib::Propagation::Stop;
             }
-            if mods.contains(gdk::ModifierType::CONTROL_MASK) && key == gdk::Key::space && uses_target(m.conn.engine) {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) && key == gdk::Key::space && is_sql(m.conn.engine) {
                 m.ac_update(true);
                 return glib::Propagation::Stop;
             }
             if m.ac_key(key, mods) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         });
         me.sql.add_controller(keys);
-        if uses_target(conn.engine) {
+        if is_sql(conn.engine) {
+            // Saran tabel (lintas database) & saran kolom (setelah WHERE, SELECT, ON, alias., …)
             me.setup_completion();
             let m = me.clone();
             me.sql.buffer().connect_changed(move |_| {
-                m.schedule_advice();
+                if uses_target(m.conn.engine) {
+                    m.schedule_advice();
+                }
                 m.ac_update(false);
             });
         }
@@ -924,6 +1002,17 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
                             me.render_target();
                             me.load_catalog(false);
                         }
+                        // Tab definisi objek: isi editor & buka tab SQL
+                        let initial = me.initial.borrow_mut().take();
+                        if let Some((sql, db)) = initial {
+                            me.ac_quiet.set(true);
+                            me.sql.buffer().set_text(&sql);
+                            me.ac_quiet.set(false);
+                            if let Some(db) = db.filter(|_| uses_target(me.conn.engine)) {
+                                me.set_target(Some(db), true);
+                            }
+                            me.views.set_visible_child_name("sql");
+                        }
                     }
                     Err(e) => {
                         failed.set_description(Some(&glib::markup_escape_text(&err_text(e))));
@@ -936,7 +1025,8 @@ pub fn open(ctx: &Ctx, conn: &DbConnection) {
     let c2 = connect.clone();
     retry.connect_clicked(move |_| c2());
     let m = me.clone();
-    ctx.add_tab(&root, &title(conn), "drive-multidisk-symbolic", move || {
+    let tab_title = caption.unwrap_or_else(|| title(conn));
+    ctx.add_tab(&root, &tab_title, "drive-multidisk-symbolic", move || {
         m.ac_pop.popdown();
         if let Some(id) = m.advice_timer.borrow_mut().take() {
             id.remove();
@@ -997,10 +1087,16 @@ impl Work {
         self.tables.borrow().iter().filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q)).cloned().collect()
     }
 
-    fn render_tables(&self) {
+    fn render_tables(self: &Rc<Self>) {
         self.table_list.remove_all();
+        let folders = self.session().map(|s| s.object_folders()).unwrap_or_default();
+        if is_sql(self.conn.engine) && !folders.is_empty() {
+            return self.render_folders(&folders);
+        }
         let list = self.filtered_tables();
+        *self.side_rows.borrow_mut() = list.iter().cloned().map(SideRow::Table).collect();
         if list.is_empty() {
+            self.side_rows.borrow_mut().push(SideRow::Other);
             let l = widgets::hint(&tr!("Tidak ada tabel"));
             l.set_margin_top(8);
             l.set_margin_start(8);
@@ -1081,7 +1177,11 @@ impl Work {
     /// Jalankan query tab SQL. Engine dengan target: deteksi target terbaru, lalu konfirmasi
     /// untuk query yang mengubah data.
     fn run_sql(self: &Rc<Self>) {
-        let sql = self.sql_text().trim().to_string();
+        // Seperti SSMS: ada teks yang diblok → jalankan yang diblok saja; tidak ada → seluruh isi editor.
+        // Teks di editor tidak diubah.
+        let b = self.sql.buffer();
+        let picked = b.selection_bounds().map(|(s, e)| b.text(&s, &e, false).to_string()).filter(|t| !t.trim().is_empty());
+        let sql = picked.unwrap_or_else(|| self.sql_text()).trim().to_string();
         if sql.is_empty() || self.session().is_none() {
             return;
         }
@@ -1131,25 +1231,39 @@ impl Work {
         self.run_btn.set_sensitive(false);
         let (q, t) = (sql.clone(), target.clone());
         glib::spawn_future_local(async move {
-            let res = rt::run(async move { if t.is_some() { s.run_in(t, q).await } else { s.run(q).await } }).await;
+            // Semua statement dijalankan; tiap statement punya hasilnya sendiri
+            let res = rt::run(async move { s.run_script(t, q).await }).await;
             me.update_run_button();
             match res {
-                Ok(r) => {
-                    me.sql_grid.set(&r);
-                    let msg = if r.columns.is_empty() {
-                        tr!("✓ {} baris terpengaruh", r.affected.unwrap_or(0))
-                    } else {
-                        format!("{} {}{}", r.rows.len(), tr!("Baris"), if r.truncated { format!(" {}", tr!("(dipotong)")) } else { String::new() })
-                    };
+                Ok(script) => {
+                    let first = script.results.iter().position(|x| !x.result.columns.is_empty()).unwrap_or(0);
+                    *me.results.borrow_mut() = script.results.clone();
+                    me.active_result.set(first);
+                    me.render_results();
                     let place = target.as_ref().map(|d| format!(" · {d}")).unwrap_or_default();
-                    me.sql_status.set_label(&format!("{msg} {}{place}", tr!("· {} ms", r.elapsed_ms)));
+                    let mut msg = format!("{}{place}", status_text(&script.results, script.error.is_some(), script.elapsed_ms));
+                    if let Some(e) = &script.error {
+                        let e = match script.error_index {
+                            Some(n) => tr!("Statement ke-{} gagal: {}", n, e),
+                            None => e.clone(),
+                        };
+                        msg = format!("{msg} — {e}");
+                    }
+                    me.sql_status.set_label(&msg);
+                    me.sql_status.set_tooltip_text(Some(&msg));
                     if let Some(db) = &target {
                         save_last_target(&me.conn.id, db);
                     }
                     me.add_history(sql.clone(), target.clone());
                     me.after_run(&sql, target);
                 }
-                Err(e) => me.sql_status.set_label(&err_text(e)),
+                Err(e) => {
+                    me.results.borrow_mut().clear();
+                    me.render_results();
+                    let e = err_text(e);
+                    me.sql_status.set_label(&e);
+                    me.sql_status.set_tooltip_text(Some(&e));
+                }
             }
         });
     }
@@ -1266,6 +1380,9 @@ impl Work {
                 Ok((dbs, tables)) => {
                     me.set_databases(dbs);
                     *me.tables.borrow_mut() = tables;
+                    me.folder_items.borrow_mut().clear();
+                    me.folder_errors.borrow_mut().clear();
+                    me.folder_counts.borrow_mut().clear();
                     me.render_tables();
                 }
                 Err(e) => me.toast(&err_text(e)),
@@ -1698,12 +1815,32 @@ impl Work {
 
     /// Tampilkan daftar tabel yang cocok dengan kata di kursor. `force` (Ctrl+Spasi) = tanpa cek konteks.
     fn ac_update(self: &Rc<Self>, force: bool) {
-        if self.ac_quiet.get() || !uses_target(self.conn.engine) {
+        if self.ac_quiet.get() || !is_sql(self.conn.engine) {
             return;
         }
+        self.ac_seq.set(self.ac_seq.get() + 1);
         let (Some(s), Some((word, prefix, start))) = (self.session(), self.ac_word()) else { return self.ac_hide() };
         let after_dot = prefix.ends_with('.');
-        let context = force || after_dot || table_context(&prefix);
+        // `skema.` / `db.` di tempat nama tabel = tabel; `alias.` di tempat lain = kolom
+        let mut table_prefix = prefix.clone();
+        if after_dot {
+            table_prefix.pop();
+            while table_prefix.ends_with(|c: char| c.is_alphanumeric() || "_[]`\"".contains(c)) {
+                table_prefix.pop();
+            }
+        }
+        let table_here = table_context(&table_prefix);
+        let column_here = !table_here && column_context(&prefix, after_dot);
+        if column_here {
+            if word.is_empty() && !after_dot {
+                return self.ac_hide();
+            }
+            return self.ac_columns(s, word, prefix, start);
+        }
+        if !uses_target(self.conn.engine) {
+            return self.ac_hide();
+        }
+        let context = force || table_here;
         if word.chars().count() < if force { 1 } else { 2 } || !context {
             return self.ac_hide();
         }
@@ -1745,6 +1882,12 @@ impl Work {
             self.ac_list.append(&row);
         }
         *self.ac_hits.borrow_mut() = hits;
+        self.ac_cols.borrow_mut().clear();
+        self.ac_show(start);
+    }
+
+    /// Pilih baris pertama & tampilkan daftar saran tepat di bawah awal kata.
+    fn ac_show(&self, start: i32) {
         self.ac_list.select_row(self.ac_list.row_at_index(0).as_ref());
         // Taruh di bawah awal kata
         let b = self.sql.buffer();
@@ -1761,7 +1904,7 @@ impl Work {
         if !self.ac_pop.is_visible() || mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK) {
             return false;
         }
-        let n = self.ac_hits.borrow().len() as i32;
+        let n = (self.ac_hits.borrow().len() + self.ac_cols.borrow().len()) as i32;
         let cur = self.ac_list.selected_row().map(|r| r.index()).unwrap_or(0);
         let select = |i: i32| {
             if let Some(r) = self.ac_list.row_at_index(i) {
@@ -1791,6 +1934,22 @@ impl Work {
 
     /// Sisipkan nama tabel; bila tabelnya di database lain, target ikut pindah ke sana (manual).
     fn ac_accept(self: &Rc<Self>, i: usize) {
+        let col = self.ac_cols.borrow().get(i).cloned();
+        if let Some(c) = col {
+            // Saran kolom: ganti kata di kursor dengan nama kolom
+            self.ac_hide();
+            self.ac_cols.borrow_mut().clear();
+            let b = self.sql.buffer();
+            let mut s_it = b.iter_at_offset(self.ac_start.get());
+            let mut e_it = b.iter_at_mark(&b.get_insert());
+            self.ac_quiet.set(true);
+            b.begin_user_action();
+            b.delete(&mut s_it, &mut e_it);
+            b.insert(&mut s_it, &c.name);
+            b.end_user_action();
+            self.ac_quiet.set(false);
+            return;
+        }
         let Some(h) = self.ac_hits.borrow().get(i).cloned() else { return };
         self.ac_hide();
         let b = self.sql.buffer();
@@ -1815,23 +1974,897 @@ impl Work {
     }
 }
 
+// ---- Saran kolom ----
+
+/// Teks sebelum kata yang diketik berada di tempat nama kolom? Kata kunci/tanda baca terakhir
+/// (WHERE, AND, ON, SELECT, koma, =, (, …) menentukan; setelah `alias.` selalu ya.
+fn column_context(before: &str, after_dot: bool) -> bool {
+    const WORDS: &[&str] = &[
+        "select", "where", "and", "or", "on", "set", "by", "having", "when", "then", "else", "not", "distinct", "top", "case", "between", "in", "like", "is",
+        "returning", "output",
+    ];
+    if after_dot {
+        return true;
+    }
+    let t = before.trim_end();
+    let Some(last) = t.chars().last() else { return false };
+    if ",(=<>+-*/".contains(last) {
+        return true;
+    }
+    let word: String = t.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+    WORDS.contains(&word.to_lowercase().as_str())
+}
+
+// ---- Hasil multi-query ----
+
+/// Tampilan hasil: tab (bukan bertumpuk) bila file penanda ada.
+fn results_tab_path() -> std::path::PathBuf {
+    config::data_dir().join("db-results-tab")
+}
+
+fn results_as_tabs() -> bool {
+    results_tab_path().exists()
+}
+
+fn set_results_as_tabs(on: bool) {
+    let p = results_tab_path();
+    if on {
+        let _ = std::fs::write(p, "1");
+    } else {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// "1.155 baris" / "✓ 3 baris terpengaruh".
+fn result_summary(r: &QueryResult) -> String {
+    if r.columns.is_empty() {
+        return match r.affected {
+            Some(n) => tr!("✓ {} baris terpengaruh", n),
+            None => tr!("✓ Selesai"),
+        };
+    }
+    let more = if r.truncated { format!(" {}", tr!("(dipotong)")) } else { String::new() };
+    format!("{} {}{more}", r.rows.len(), tr!("baris"))
+}
+
+/// "Query berhasil dijalankan · 1320 baris · 126 ms · 2 hasil".
+fn status_text(results: &[StatementResult], failed: bool, ms: u64) -> String {
+    let mut parts = vec![if failed { tr!("Query selesai dengan error") } else { tr!("Query berhasil dijalankan") }];
+    if results.iter().any(|r| !r.result.columns.is_empty()) {
+        let rows: usize = results.iter().map(|r| r.result.rows.len()).sum();
+        parts.push(format!("{rows} {}", tr!("baris")));
+    } else if let Some(n) = results.iter().filter_map(|r| r.result.affected).reduce(|a, b| a + b) {
+        parts.push(tr!("{} baris terpengaruh", n));
+    }
+    parts.push(format!("{ms} ms"));
+    if results.len() > 1 {
+        parts.push(tr!("{} hasil", results.len()));
+    }
+    parts.join(" · ")
+}
+
+/// Nama folder seperti di SSMS (tidak diterjemahkan).
+fn folder_title(engine: DbEngine, f: DbFolder) -> &'static str {
+    match f {
+        DbFolder::Tables => "Tables",
+        DbFolder::Views => "Views",
+        DbFolder::Procedures if engine == DbEngine::Sqlserver => "Stored Procedures",
+        DbFolder::Procedures => "Procedures",
+        DbFolder::Functions => "Functions",
+        DbFolder::TableFunctions => "Table-valued Functions",
+        DbFolder::ScalarFunctions => "Scalar-valued Functions",
+        DbFolder::AggregateFunctions => "Aggregate Functions",
+        DbFolder::DatabaseTriggers => "Database Triggers",
+        DbFolder::Assemblies => "Assemblies",
+        DbFolder::UserDataTypes => "User-Defined Data Types",
+        DbFolder::UserTableTypes => "User-Defined Table Types",
+        DbFolder::Rules => "Rules",
+        DbFolder::Defaults => "Defaults",
+        DbFolder::PlanGuides => "Plan Guides",
+        DbFolder::Sequences => "Sequences",
+    }
+}
+
+fn kind_icon(k: DbObjectKind) -> &'static str {
+    match k {
+        DbObjectKind::Table => "view-grid-symbolic",
+        DbObjectKind::View => "view-reveal-symbolic",
+        DbObjectKind::Procedure => "system-run-symbolic",
+        DbObjectKind::Function | DbObjectKind::ScalarFunction | DbObjectKind::TableFunction | DbObjectKind::AggregateFunction => "accessories-calculator-symbolic",
+        DbObjectKind::DatabaseTrigger => "weather-storm-symbolic",
+        DbObjectKind::Assembly => "package-x-generic-symbolic",
+        DbObjectKind::UserDataType | DbObjectKind::UserTableType => "insert-text-symbolic",
+        DbObjectKind::Sequence => "view-sort-ascending-symbolic",
+        _ => "text-x-script-symbolic",
+    }
+}
+
+const PROGRAMMABILITY: [DbFolder; 12] = [
+    DbFolder::Procedures,
+    DbFolder::TableFunctions,
+    DbFolder::ScalarFunctions,
+    DbFolder::AggregateFunctions,
+    DbFolder::DatabaseTriggers,
+    DbFolder::Assemblies,
+    DbFolder::UserDataTypes,
+    DbFolder::UserTableTypes,
+    DbFolder::Rules,
+    DbFolder::Defaults,
+    DbFolder::PlanGuides,
+    DbFolder::Sequences,
+];
+const FUNCTIONS: [DbFolder; 3] = [DbFolder::TableFunctions, DbFolder::ScalarFunctions, DbFolder::AggregateFunctions];
+const TYPES: [DbFolder; 2] = [DbFolder::UserDataTypes, DbFolder::UserTableTypes];
+
+fn permission_like(m: &str) -> bool {
+    let l = m.to_lowercase();
+    ["permission", "denied", "access", "invalid object name"].iter().any(|k| l.contains(k))
+}
+
+impl Work {
+    // ---- Hasil ----
+
+    /// Gambar ulang area hasil: bertumpuk (seperti SSMS) atau tab. Satu hasil = satu grid penuh tanpa bilah.
+    fn render_results(self: &Rc<Self>) {
+        while let Some(c) = self.sql_results.first_child() {
+            self.sql_results.remove(&c);
+        }
+        self.result_labels.borrow_mut().clear();
+        let results = self.results.borrow().clone();
+        self.view_switch.set_visible(results.len() > 1);
+        if results.is_empty() {
+            return;
+        }
+        if results.len() == 1 || self.stacked_btn.is_active() {
+            self.build_stacked(&results);
+        } else {
+            self.build_tabs(&results);
+        }
+        self.mark_active();
+    }
+
+    fn set_active_result(&self, i: usize) {
+        self.active_result.set(i);
+        self.mark_active();
+    }
+
+    fn mark_active(&self) {
+        let multi = self.results.borrow().len() > 1;
+        for (i, l) in self.result_labels.borrow().iter().enumerate() {
+            if multi && i == self.active_result.get() {
+                l.add_css_class("accent");
+            } else {
+                l.remove_css_class("accent");
+            }
+        }
+    }
+
+    /// Isi satu hasil: grid (SELECT), atau satu baris keterangan (INSERT/UPDATE/DELETE).
+    fn result_body(self: &Rc<Self>, i: usize, r: &QueryResult) -> gtk::Widget {
+        if r.columns.is_empty() {
+            let l = widgets::hint(&result_summary(r));
+            l.set_margin_start(10);
+            l.set_margin_top(8);
+            l.set_margin_bottom(8);
+            return l.upcast();
+        }
+        let g = ResultGrid::new();
+        g.set(r);
+        let me = Rc::downgrade(self);
+        g.on_activate(move || {
+            if let Some(m) = me.upgrade() {
+                m.set_active_result(i);
+            }
+        });
+        g.root.clone().upcast()
+    }
+
+    /// Semua hasil ditumpuk dari atas ke bawah: tinggi dibagi rata (minimal 120 px), garis di antara grid
+    /// bisa diseret, kebanyakan → bisa di-scroll. Bilah tipis per grid: "Hasil 1 · 1155 baris", lipat, Ekspor CSV.
+    /// Teks query tidak diulang di sini (hanya ada di editor).
+    fn build_stacked(self: &Rc<Self>, results: &[StatementResult]) {
+        let n = results.len();
+        if n == 1 {
+            let w = self.result_body(0, &results[0].result);
+            w.set_vexpand(true);
+            self.sql_results.append(&w);
+            return;
+        }
+        let avail = if self.sql_results.height() > 0 { self.sql_results.height() } else { 420 };
+        let grids = results.iter().filter(|s| !s.result.columns.is_empty()).count().max(1) as i32;
+        let fixed = n as i32 * 26 + (n as i32 - 1) * 6 + (n as i32 - grids) * 34;
+        let share = ((avail - fixed) / grids).max(120);
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for (i, sr) in results.iter().enumerate() {
+            let body = self.result_body(i, &sr.result);
+            let is_grid = !sr.result.columns.is_empty();
+            if is_grid {
+                body.set_vexpand(false);
+                body.set_size_request(-1, share);
+            }
+            col.append(&self.result_strip(i, &sr.result, &body));
+            col.append(&body);
+            if i + 1 < n {
+                col.append(&splitter(&body, is_grid));
+            }
+        }
+        let scroll = gtk::ScrolledWindow::builder().child(&col).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
+        self.sql_results.append(&scroll);
+    }
+
+    fn result_strip(self: &Rc<Self>, i: usize, r: &QueryResult, body: &gtk::Widget) -> gtk::Box {
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        strip.set_margin_top(2);
+        let fold = gtk::Button::builder().icon_name("pan-down-symbolic").tooltip_text(tr!("Lipat hasil ini")).build();
+        fold.add_css_class("flat");
+        fold.add_css_class("circular");
+        {
+            let body = body.clone();
+            fold.connect_clicked(move |b| {
+                let show = !body.is_visible();
+                body.set_visible(show);
+                b.set_icon_name(if show { "pan-down-symbolic" } else { "pan-end-symbolic" });
+                b.set_tooltip_text(Some(&if show { tr!("Lipat hasil ini") } else { tr!("Buka hasil ini") }));
+            });
+        }
+        strip.append(&fold);
+        let label = gtk::Label::new(Some(&tr!("Hasil {}", i + 1)));
+        label.add_css_class("caption-heading");
+        strip.append(&label);
+        self.result_labels.borrow_mut().push(label);
+        let sum = widgets::hint(&format!("· {}", result_summary(r)));
+        sum.set_hexpand(true);
+        strip.append(&sum);
+        if !r.columns.is_empty() {
+            let export = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text(tr!("Ekspor CSV hasil ini")).build();
+            export.add_css_class("flat");
+            export.add_css_class("circular");
+            let (me, r) = (self.clone(), r.clone());
+            export.connect_clicked(move |_| me.export_csv(Some(r.clone()), format!("query-{}", i + 1)));
+            strip.append(&export);
+        }
+        let click = gtk::GestureClick::new();
+        let me = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(m) = me.upgrade() {
+                m.set_active_result(i);
+            }
+        });
+        strip.add_controller(click);
+        strip
+    }
+
+    /// Mode Tab: satu hasil tampil, pindah lewat tab "Hasil 1 · 10 baris".
+    fn build_tabs(self: &Rc<Self>, results: &[StatementResult]) {
+        let nb = gtk::Notebook::builder().scrollable(true).vexpand(true).build();
+        for (i, sr) in results.iter().enumerate() {
+            let body = self.result_body(i, &sr.result);
+            body.set_vexpand(true);
+            let label = gtk::Label::new(Some(&format!("{} · {}", tr!("Hasil {}", i + 1), result_summary(&sr.result))));
+            nb.append_page(&body, Some(&label));
+        }
+        let me = Rc::downgrade(self);
+        nb.connect_switch_page(move |_, _, i| {
+            if let Some(m) = me.upgrade() {
+                m.set_active_result(i as usize);
+            }
+        });
+        nb.set_current_page(Some(self.active_result.get() as u32));
+        self.sql_results.append(&nb);
+    }
+
+    // ---- Daftar kiri: folder objek ----
+
+    /// Database yang isinya tampil di daftar kiri.
+    fn folder_db(&self) -> String {
+        self.sidebar_db().unwrap_or_else(|| self.conn.database.clone())
+    }
+
+    fn folder_key(db: &str, name: &str) -> String {
+        format!("{db}|{name}")
+    }
+
+    fn side_append(&self, w: &impl IsA<gtk::Widget>, row: SideRow) {
+        self.table_list.append(w);
+        self.side_rows.borrow_mut().push(row);
+    }
+
+    fn matches(&self, schema: &str, name: &str) -> bool {
+        let q = self.table_filter.text().to_lowercase();
+        q.is_empty() || name.to_lowercase().contains(&q) || format!("{schema}.{name}").to_lowercase().contains(&q)
+    }
+
+    fn filtering(&self) -> bool {
+        !self.table_filter.text().is_empty()
+    }
+
+    /// Nama berskema untuk tampilan (dbo.nama); MySQL/SQLite tanpa schema.
+    fn shown_name(&self, schema: &str, name: &str) -> String {
+        if schema.is_empty() || matches!(self.conn.engine, DbEngine::Mysql | DbEngine::Mariadb | DbEngine::Sqlite | DbEngine::Clickhouse) {
+            name.to_string()
+        } else {
+            format!("{schema}.{name}")
+        }
+    }
+
+    /// Daftar kiri seperti Object Explorer SSMS: Tables, Views, Programmability (Stored Procedures, Functions,
+    /// Database Triggers, Assemblies, Types, Rules, Defaults, Plan Guides, Sequences) + jumlahnya.
+    /// PostgreSQL/MySQL: Views, Functions, Procedures; SQLite: Views.
+    fn render_folders(self: &Rc<Self>, f: &[DbFolder]) {
+        self.side_rows.borrow_mut().clear();
+        let tables = self.tables.borrow().clone();
+        self.folder(DbFolder::Tables, 0, Some(tables.iter().filter(|t| !t.is_view).cloned().collect()));
+        if f.contains(&DbFolder::Views) {
+            self.folder(DbFolder::Views, 0, Some(tables.iter().filter(|t| t.is_view).cloned().collect()));
+        }
+        if self.conn.engine != DbEngine::Sqlserver {
+            for x in [DbFolder::Functions, DbFolder::Procedures] {
+                if f.contains(&x) {
+                    self.folder(x, 0, None);
+                }
+            }
+            return;
+        }
+        if !self.group("Programmability", "Programmability", 0, &PROGRAMMABILITY) {
+            return;
+        }
+        self.folder(DbFolder::Procedures, 1, None);
+        if self.group("FunctionsGroup", "Functions", 1, &FUNCTIONS) {
+            for x in FUNCTIONS {
+                self.folder(x, 2, None);
+            }
+        }
+        self.folder(DbFolder::DatabaseTriggers, 1, None);
+        self.folder(DbFolder::Assemblies, 1, None);
+        if self.group("TypesGroup", "Types", 1, &TYPES) {
+            for x in TYPES {
+                self.folder(x, 2, None);
+            }
+        }
+        for x in [DbFolder::Rules, DbFolder::Defaults, DbFolder::PlanGuides, DbFolder::Sequences] {
+            self.folder(x, 1, None);
+        }
+    }
+
+    fn row_box(level: i32) -> gtk::Box {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        b.set_margin_start(level * 14);
+        b
+    }
+
+    fn folder_row(&self, open: bool, title: &str, error: Option<&str>, loading: bool, level: i32) -> gtk::Box {
+        let b = Self::row_box(level);
+        b.append(&gtk::Image::from_icon_name(if open { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+        b.append(&gtk::Image::from_icon_name(if open { "folder-open-symbolic" } else { "folder-symbolic" }));
+        let texts = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        texts.set_hexpand(true);
+        texts.append(&gtk::Label::builder().label(title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
+        if let Some(e) = error {
+            let l = gtk::Label::builder().label(e).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).tooltip_text(e).build();
+            l.add_css_class("warning");
+            l.add_css_class("caption");
+            texts.append(&l);
+        }
+        b.append(&texts);
+        if loading {
+            b.append(&gtk::Spinner::builder().spinning(true).build());
+        }
+        b
+    }
+
+    /// Grup (Programmability, Functions, Types). `true` = isinya perlu digambar.
+    fn group(self: &Rc<Self>, key: &str, title: &str, level: i32, inside: &[DbFolder]) -> bool {
+        let db = self.folder_db();
+        let mut open = self.open_folders.borrow().contains(&Self::folder_key(&db, key));
+        if self.filtering() {
+            let items = self.folder_items.borrow();
+            let hit = inside.iter().any(|f| items.get(&Self::folder_key(&db, &format!("{f:?}"))).is_some_and(|v| v.iter().any(|o| self.matches(&o.schema, &o.name))));
+            if !hit {
+                return false;
+            }
+            open = true;
+        }
+        let mut total = 0u64;
+        let mut known = true;
+        for f in inside {
+            match self.folder_count(&db, *f).0 {
+                Some(n) => total += n,
+                None => known = false,
+            }
+        }
+        let label = if key != "Programmability" && known { format!("{title} ({total})") } else { title.to_string() };
+        let row = self.folder_row(open, &label, None, false, level);
+        self.side_append(&row, SideRow::Folder(key.to_string(), None));
+        open
+    }
+
+    fn folder(self: &Rc<Self>, f: DbFolder, level: i32, tables: Option<Vec<DbTable>>) {
+        let db = self.folder_db();
+        let key = Self::folder_key(&db, &format!("{f:?}"));
+        let items = if tables.is_none() { self.folder_items.borrow().get(&key).cloned() } else { None };
+        // Tables terbuka sejak awal, sampai ditutup sendiri (kunci "!closed")
+        let mut open = if f == DbFolder::Tables {
+            !self.open_folders.borrow().contains(&format!("{key}!closed"))
+        } else {
+            self.open_folders.borrow().contains(&key)
+        };
+        if self.filtering() {
+            let any = match (&tables, &items) {
+                (Some(t), _) => t.iter().any(|t| self.matches(&t.schema, &t.name)),
+                (None, Some(o)) => o.iter().any(|o| self.matches(&o.schema, &o.name)),
+                _ => false,
+            };
+            if !any {
+                return;
+            }
+            open = true;
+        }
+        let (count, error) = self.folder_count(&db, f);
+        let loading = self.loading_folders.borrow().contains(&key);
+        let title = match count {
+            Some(n) => format!("{} ({n})", folder_title(self.conn.engine, f)),
+            None => folder_title(self.conn.engine, f).to_string(),
+        };
+        let row = self.folder_row(open, &title, error.as_deref(), loading, level);
+        self.side_append(&row, SideRow::Folder(format!("{f:?}"), Some(f)));
+        if !open {
+            return;
+        }
+        let child = level + 1;
+        if let Some(tables) = tables {
+            let shown: Vec<_> = tables.into_iter().filter(|t| self.matches(&t.schema, &t.name)).take(800).collect();
+            if shown.is_empty() {
+                self.empty_row(child);
+            }
+            for t in shown {
+                let b = Self::row_box(child);
+                b.append(&gtk::Image::from_icon_name(if t.is_view { "view-reveal-symbolic" } else { "view-grid-symbolic" }));
+                b.append(&gtk::Label::builder().label(self.shown_name(&t.schema, &t.name)).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::Middle).build());
+                if let Some(r) = t.rows {
+                    b.append(&widgets::hint(&r.to_string()));
+                }
+                let o = DbObject { schema: t.schema.clone(), name: t.name.clone(), kind: if t.is_view { DbObjectKind::View } else { DbObjectKind::Table }, params: None, info: None };
+                self.object_menu(&b, o);
+                self.side_append(&b, SideRow::Table(t));
+            }
+            return;
+        }
+        let Some(items) = items else {
+            if error.is_none() && !loading {
+                self.load_folder(db, f);
+            }
+            return;
+        };
+        let objs: Vec<_> = items.into_iter().filter(|o| self.matches(&o.schema, &o.name)).take(800).collect();
+        if objs.is_empty() {
+            self.empty_row(child);
+        }
+        for o in objs {
+            let b = Self::row_box(child);
+            b.append(&gtk::Image::from_icon_name(kind_icon(o.kind)));
+            let name = self.shown_name(&o.schema, &o.name);
+            b.append(&gtk::Label::builder().label(&name).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::Middle).build());
+            let info = match o.params {
+                Some(p) if p > 0 => Some(tr!("{} param", p)),
+                _ => o.info.clone(),
+            };
+            if let Some(i) = info {
+                let l = widgets::hint(&i);
+                l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                l.set_max_width_chars(14);
+                b.append(&l);
+            }
+            b.set_tooltip_text(Some(&tr!("{} — klik ganda untuk melihat definisi", name)));
+            // Klik ganda = definisi di tab SQL baru
+            let dbl = gtk::GestureClick::new();
+            let (me, obj) = (Rc::downgrade(self), o.clone());
+            dbl.connect_pressed(move |_, n, _, _| {
+                if n == 2
+                    && let Some(m) = me.upgrade()
+                {
+                    m.open_definition(obj.clone());
+                }
+            });
+            b.add_controller(dbl);
+            self.object_menu(&b, o.clone());
+            self.side_append(&b, SideRow::Object(o));
+        }
+    }
+
+    fn empty_row(&self, level: i32) {
+        let l = widgets::hint(&tr!("Kosong"));
+        l.set_margin_start(level * 14 + 18);
+        self.side_append(&l, SideRow::Other);
+    }
+
+    /// Jumlah objek di folder: dari isi yang sudah dimuat, lalu dari hitungan.
+    fn folder_count(&self, db: &str, f: DbFolder) -> (Option<u64>, Option<String>) {
+        if matches!(f, DbFolder::Tables | DbFolder::Views) {
+            let views = f == DbFolder::Views;
+            return (Some(self.tables.borrow().iter().filter(|t| t.is_view == views).count() as u64), None);
+        }
+        let key = Self::folder_key(db, &format!("{f:?}"));
+        if let Some(items) = self.folder_items.borrow().get(&key) {
+            return (Some(items.len() as u64), None);
+        }
+        if let Some(e) = self.folder_errors.borrow().get(&key) {
+            return (None, Some(e.clone()));
+        }
+        if let Some(c) = self.folder_counts.borrow().get(db).and_then(|m| m.get(&f)) {
+            let e = c.error.as_ref().map(|e| if permission_like(e) { tr!("tidak ada akses") } else { e.clone() });
+            return (c.count, e);
+        }
+        (None, None)
+    }
+
+    /// Klik baris daftar kiri: buka/tutup folder, atau buka tabel.
+    fn side_activate(self: &Rc<Self>, i: usize) {
+        let row = self.side_rows.borrow().get(i).cloned();
+        match row {
+            Some(SideRow::Folder(name, f)) => {
+                let db = self.folder_db();
+                let key = Self::folder_key(&db, &name);
+                if f == Some(DbFolder::Tables) {
+                    let closed = format!("{key}!closed");
+                    let mut o = self.open_folders.borrow_mut();
+                    if !o.remove(&closed) {
+                        o.insert(closed);
+                    }
+                } else {
+                    let open = {
+                        let mut o = self.open_folders.borrow_mut();
+                        if o.remove(&key) {
+                            false
+                        } else {
+                            o.insert(key.clone());
+                            true
+                        }
+                    };
+                    if open && name == "Programmability" {
+                        self.load_counts(db.clone());
+                    }
+                }
+                self.render_tables();
+            }
+            Some(SideRow::Table(t)) => self.open_table(t),
+            _ => {}
+        }
+    }
+
+    fn open_table(self: &Rc<Self>, t: DbTable) {
+        if let Some(db) = self.sidebar_db() {
+            self.follow_sidebar(&db);
+        }
+        *self.current.borrow_mut() = Some(t);
+        self.offset.set(0);
+        self.total.set(None);
+        self.columns.borrow_mut().clear();
+        self.data_search.set_text("");
+        self.views.set_visible_child_name("data");
+        self.load_page();
+    }
+
+    /// Muat isi folder (sekali; disimpan sampai Muat ulang). Folder tanpa izin → "tidak ada akses".
+    fn load_folder(self: &Rc<Self>, db: String, f: DbFolder) {
+        let Some(s) = self.session() else { return };
+        let key = Self::folder_key(&db, &format!("{f:?}"));
+        if !self.loading_folders.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let res = rt::run(async move { s.load_objects(Some(db), f).await }).await;
+            me.loading_folders.borrow_mut().remove(&key);
+            match res {
+                Ok(items) => {
+                    me.folder_items.borrow_mut().insert(key.clone(), items);
+                    me.folder_errors.borrow_mut().remove(&key);
+                }
+                Err(e) => {
+                    let msg = err_text(e);
+                    let msg = if permission_like(&msg) { tr!("tidak ada akses") } else { msg };
+                    me.folder_errors.borrow_mut().insert(key, msg);
+                }
+            }
+            me.render_tables();
+        });
+    }
+
+    /// Jumlah objek per folder (satu query per folder; folder tanpa akses tidak menggagalkan yang lain).
+    fn load_counts(self: &Rc<Self>, db: String) {
+        let Some(s) = self.session() else { return };
+        if self.folder_counts.borrow().contains_key(&db) {
+            return;
+        }
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let d = db.clone();
+            let counts = rt::run(async move { s.object_counts(Some(d)).await }).await;
+            me.folder_counts.borrow_mut().insert(db, counts.into_iter().map(|c| (c.folder, c)).collect());
+            me.render_tables();
+        });
+    }
+
+    /// Klik kanan objek/tabel: Salin nama, lalu aksi sesuai jenis.
+    fn object_menu(self: &Rc<Self>, row: &gtk::Box, o: DbObject) {
+        let click = gtk::GestureClick::builder().button(3).build();
+        let (me, anchor) = (Rc::downgrade(self), row.clone());
+        click.connect_pressed(move |_, _, x, y| {
+            let Some(m) = me.upgrade() else { return };
+            let pop = gtk::Popover::new();
+            pop.set_has_arrow(false);
+            let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let item = |label: &str, act: Box<dyn Fn()>| {
+                let b = gtk::Button::builder().label(label).build();
+                b.add_css_class("flat");
+                if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+                    l.set_xalign(0.0);
+                }
+                let p = pop.clone();
+                b.connect_clicked(move |_| {
+                    p.popdown();
+                    act();
+                });
+                list.append(&b);
+            };
+            {
+                let (m, o) = (m.clone(), o.clone());
+                item(&tr!("Salin nama"), Box::new(move || {
+                    let name = m.session().map(|s| s.quoted_name(o.schema.clone(), o.name.clone())).unwrap_or_else(|| o.name.clone());
+                    m.table_list.clipboard().set_text(&name);
+                    m.toast(&tr!("Disalin: {}", name));
+                }));
+            }
+            let script = |label: &str, kind: DbScriptKind, run: bool| {
+                let (m, o) = (m.clone(), o.clone());
+                item(label, Box::new(move || m.object_script(o.clone(), kind, run)));
+            };
+            let definition = |label: &str| {
+                let (m, o) = (m.clone(), o.clone());
+                item(label, Box::new(move || m.open_definition(o.clone())));
+            };
+            match o.kind {
+                DbObjectKind::Table => script("SELECT TOP 100", DbScriptKind::SelectTop, true),
+                DbObjectKind::View => {
+                    script("SELECT TOP 100", DbScriptKind::SelectTop, true);
+                    definition(&tr!("Tampilkan definisi"));
+                }
+                DbObjectKind::Procedure => {
+                    definition(&tr!("Tampilkan definisi"));
+                    script(&tr!("Buat skrip EXEC"), DbScriptKind::Exec, false);
+                }
+                DbObjectKind::Function | DbObjectKind::ScalarFunction | DbObjectKind::TableFunction | DbObjectKind::AggregateFunction => {
+                    definition(&tr!("Tampilkan definisi"));
+                    script(&tr!("Buat skrip panggilan"), DbScriptKind::Call, false);
+                }
+                DbObjectKind::Sequence => {
+                    definition(&tr!("Tampilkan definisi"));
+                    script("SELECT NEXT VALUE FOR", DbScriptKind::NextValue, false);
+                }
+                _ => definition(&tr!("Tampilkan definisi")),
+            }
+            pop.set_child(Some(&list));
+            pop.set_parent(&anchor);
+            pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            pop.connect_closed(|p| {
+                let p = p.clone();
+                glib::idle_add_local_once(move || p.unparent());
+            });
+            pop.popup();
+        });
+        row.add_controller(click);
+    }
+
+    /// Skrip bantu (SELECT TOP 100, EXEC, panggilan function, NEXT VALUE FOR) ke editor SQL.
+    /// `run` = langsung dijalankan (SELECT TOP 100).
+    fn object_script(self: &Rc<Self>, o: DbObject, kind: DbScriptKind, run: bool) {
+        let Some(s) = self.session() else { return };
+        let db = self.folder_db();
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let d = db.clone();
+            match rt::run(async move { s.object_script(Some(d), o, kind).await }).await {
+                Ok(sql) => {
+                    me.ac_quiet.set(true);
+                    me.sql.buffer().set_text(&sql);
+                    me.ac_quiet.set(false);
+                    if uses_target(me.conn.engine) {
+                        me.set_target(Some(db), true);
+                    }
+                    me.views.set_visible_child_name("sql");
+                    if run {
+                        me.run_sql();
+                    }
+                }
+                Err(e) => me.toast(&err_text(e)),
+            }
+        });
+    }
+
+    /// Definisi objek (CREATE …) di tab baru (koneksi yang sama), bisa disalin & diubah.
+    fn open_definition(self: &Rc<Self>, o: DbObject) {
+        let Some(s) = self.session() else { return };
+        let db = self.folder_db();
+        let caption = self.shown_name(&o.schema, &o.name);
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let d = db.clone();
+            match rt::run(async move { s.object_definition(Some(d), o).await }).await {
+                Ok(sql) => {
+                    let Some(ctx) = me.ctx.upgrade() else { return };
+                    open_with(&ctx, &me.conn, Some((sql, Some(db))), Some(caption));
+                }
+                Err(e) => me.toast(&err_text(e)),
+            }
+        });
+    }
+
+    // ---- Saran kolom ----
+
+    /// Saran kolom tabel yang disebut di query, untuk kata di kursor.
+    fn ac_columns(self: &Rc<Self>, s: Arc<DbSession>, word: String, before: String, start: i32) {
+        let seq = self.ac_seq.get();
+        let sql = self.sql_text();
+        let caret = (before.encode_utf16().count() + word.encode_utf16().count()) as u32;
+        let db = if uses_target(self.conn.engine) { self.target.borrow().clone() } else { self.sidebar_db() };
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let w = word.clone();
+            let hits = rt::run(async move { s.column_suggestions(sql, caret, w, db, 40).await }).await;
+            if me.ac_seq.get() != seq {
+                return;
+            }
+            if hits.is_empty() || hits.len() == 1 && hits[0].name.eq_ignore_ascii_case(&word) {
+                return me.ac_hide();
+            }
+            me.ac_start.set(start);
+            me.ac_list.remove_all();
+            for h in &hits {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.set_margin_start(2);
+                row.set_margin_end(2);
+                row.append(&gtk::Image::from_icon_name("format-justify-left-symbolic"));
+                let l = gtk::Label::builder().label(&h.name).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).max_width_chars(30).build();
+                l.add_css_class("djie-mono");
+                row.append(&l);
+                let t = widgets::hint(&h.data_type);
+                t.add_css_class("djie-mono");
+                t.set_hexpand(true);
+                row.append(&t);
+                let from = match &h.alias {
+                    Some(a) => format!("{} {a}", h.table),
+                    None => h.table.clone(),
+                };
+                let f = widgets::hint(&from);
+                f.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                f.set_max_width_chars(22);
+                row.append(&f);
+                me.ac_list.append(&row);
+            }
+            me.ac_hits.borrow_mut().clear();
+            *me.ac_cols.borrow_mut() = hits;
+            me.ac_show(start);
+        });
+    }
+}
+
+/// Garis di antara grid bertumpuk: seret untuk mengubah tinggi grid di atasnya (minimal 120 px).
+fn splitter(above: &gtk::Widget, resizable: bool) -> gtk::Widget {
+    let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    bar.set_size_request(-1, 6);
+    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+    line.set_vexpand(true);
+    line.set_valign(gtk::Align::Center);
+    bar.append(&line);
+    if resizable {
+        bar.set_cursor_from_name(Some("row-resize"));
+        let drag = gtk::GestureDrag::new();
+        let start = Rc::new(Cell::new(0));
+        {
+            let (above, start) = (above.clone(), start.clone());
+            drag.connect_drag_begin(move |_, _, _| start.set(above.height()));
+        }
+        {
+            let (above, start) = (above.clone(), start.clone());
+            drag.connect_drag_update(move |_, _, dy| above.set_size_request(-1, (start.get() + dy as i32).max(120)));
+        }
+        bar.add_controller(drag);
+    }
+    bar.upcast()
+}
+
 // ---- Tabel hasil ----
 
-/// Grid hasil query: ColumnView dengan kolom dinamis, nilai NULL ditampilkan redup.
+/// Grid hasil query: ColumnView dengan kolom dinamis (lebarnya bisa diseret), nilai NULL ditampilkan redup.
+/// Baris bisa diblok (klik, Shift/Ctrl+klik, seret, Ctrl+A); Ctrl+C menyalin sebagai teks bertab
+/// (bisa ditempel ke spreadsheet), klik kanan = Salin / Salin dengan judul kolom / Pilih semua.
 struct ResultGrid {
     root: gtk::ScrolledWindow,
     view: gtk::ColumnView,
     result: Rc<RefCell<Option<QueryResult>>>,
+    selection: gtk::MultiSelection,
 }
 
 impl ResultGrid {
     fn new() -> Self {
-        let view = gtk::ColumnView::builder().show_row_separators(true).show_column_separators(true).reorderable(false).build();
+        let view = gtk::ColumnView::builder().show_row_separators(true).show_column_separators(true).reorderable(false).enable_rubberband(true).build();
         view.add_css_class("data-table");
         let root = gtk::ScrolledWindow::builder().vexpand(true).child(&view).build();
         root.add_css_class("djie-card");
         root.add_css_class("djie-files-frame");
-        ResultGrid { root, view, result: Rc::new(RefCell::new(None)) }
+        let selection = gtk::MultiSelection::new(None::<gio::ListStore>);
+        view.set_model(Some(&selection));
+        let result: Rc<RefCell<Option<QueryResult>>> = Rc::new(RefCell::new(None));
+        // Ctrl+C / Ctrl+Shift+C (dengan judul kolom) / Ctrl+A
+        let keys = gtk::EventControllerKey::new();
+        {
+            let (sel, res, v) = (selection.clone(), result.clone(), view.clone());
+            keys.connect_key_pressed(move |_, key, _, mods| {
+                if !mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                    return glib::Propagation::Proceed;
+                }
+                match key {
+                    gdk::Key::c | gdk::Key::C => {
+                        copy_rows(&v, &sel, &res, mods.contains(gdk::ModifierType::SHIFT_MASK));
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::a | gdk::Key::A => {
+                        sel.select_all();
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+        }
+        view.add_controller(keys);
+        // Klik kanan: menu salin
+        let menu = gtk::GestureClick::builder().button(3).build();
+        {
+            let (sel, res, v) = (selection.clone(), result.clone(), view.clone());
+            menu.connect_pressed(move |_, _, x, y| {
+                let pop = gtk::Popover::new();
+                pop.set_has_arrow(false);
+                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                for (label, what) in [(tr!("Salin"), 0), (tr!("Salin dengan judul kolom"), 1), (tr!("Pilih semua"), 2)] {
+                    let b = gtk::Button::builder().label(&label).build();
+                    b.add_css_class("flat");
+                    if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+                        l.set_xalign(0.0);
+                    }
+                    let (sel, res, v, p) = (sel.clone(), res.clone(), v.clone(), pop.clone());
+                    b.connect_clicked(move |_| {
+                        p.popdown();
+                        match what {
+                            0 => copy_rows(&v, &sel, &res, false),
+                            1 => copy_rows(&v, &sel, &res, true),
+                            _ => {
+                                sel.select_all();
+                            }
+                        }
+                    });
+                    list.append(&b);
+                }
+                pop.set_child(Some(&list));
+                pop.set_parent(&v);
+                pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                pop.connect_closed(|p| {
+                    let p = p.clone();
+                    glib::idle_add_local_once(move || p.unparent());
+                });
+                pop.popup();
+            });
+        }
+        view.add_controller(menu);
+        ResultGrid { root, view, result, selection }
+    }
+
+    /// Dipanggil saat grid diklik (tampilan bertumpuk: grid aktif untuk tombol Ekspor CSV di atas).
+    fn on_activate(&self, f: impl Fn() + 'static) {
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(move |_, _, _, _| f());
+        self.root.add_controller(click);
     }
 
     fn set(&self, r: &QueryResult) {
@@ -1867,12 +2900,34 @@ impl ResultGrid {
                     }
                 }
             });
+            // Lebar kolom bisa diseret di garis judul kolom
             let col = gtk::ColumnViewColumn::builder().title(name).factory(&f).resizable(true).build();
             self.view.append_column(&col);
         }
-        self.view.set_model(Some(&gtk::NoSelection::new(Some(store))));
+        self.selection.set_model(Some(&store));
         *self.result.borrow_mut() = Some(r.clone());
     }
+}
+
+/// Salin baris yang diblok sebagai teks bertab (TSV); NULL ditulis kosong.
+fn copy_rows(view: &gtk::ColumnView, sel: &gtk::MultiSelection, res: &Rc<RefCell<Option<QueryResult>>>, headers: bool) {
+    let Some(r) = res.borrow().clone() else { return };
+    let clean = |v: &str| v.replace(['\t', '\r'], " ").replace('\n', " ");
+    let mut lines = Vec::new();
+    if headers {
+        lines.push(r.columns.iter().map(|c| clean(c)).collect::<Vec<_>>().join("\t"));
+    }
+    let mut n = 0;
+    for (i, row) in r.rows.iter().enumerate() {
+        if sel.is_selected(i as u32) {
+            lines.push(row.iter().map(|v| clean(v.as_deref().unwrap_or(""))).collect::<Vec<_>>().join("\t"));
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return;
+    }
+    view.clipboard().set_text(&lines.join("\n"));
 }
 
 #[cfg(test)]
@@ -1889,5 +2944,17 @@ mod tests {
         assert!(!table_context("SELECT "));
         assert!(!table_context("SELECT * FROM t WHERE "));
         assert!(!table_context(""));
+    }
+
+    #[test]
+    fn columns_after_where_select_and_alias_dot() {
+        use super::column_context;
+        assert!(column_context("SELECT * FROM t WHERE ", false));
+        assert!(column_context("select a, ", false));
+        assert!(column_context("select * from t x join u y on ", false));
+        assert!(column_context("where a = 1 and ", false));
+        assert!(column_context("select x.", true));
+        assert!(!column_context("SELECT * FROM ", false));
+        assert!(!column_context("", false));
     }
 }

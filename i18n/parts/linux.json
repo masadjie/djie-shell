@@ -285,5 +285,8 @@
  "Shell lokal": "Local shell",
  "Cari host…": "Search hosts…",
  "Tab baru — pilih host atau terminal lokal (terminal lokal: Ctrl+Shift+T)": "New tab — pick a host or local terminal (local terminal: Ctrl+Shift+T)",
- "Pilih host atau terminal lokal": "Pick a host or local terminal"
+ "Pilih host atau terminal lokal": "Pick a host or local terminal",
+ "Ekspor CSV hasil yang aktif (grid yang terakhir diklik). Tiap grid juga punya tombol Ekspor CSV sendiri.": "Export the active result as CSV (the grid you clicked last). Each grid also has its own Export CSV button.",
+ "Tampilan hasil": "Results view",
+ "baris": "rows"
 }

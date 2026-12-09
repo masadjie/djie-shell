@@ -152,6 +152,7 @@ struct SidebarView: View {
     private func row(_ s: Section) -> some View {
         SidebarRow(section: s, selected: model.activeSessionID == nil && model.section == s,
                    badge: badge(for: s), ns: ns) {
+            if s == .database { model.dbWorkspace = nil }
             model.section = s
             model.showHome()
         }
@@ -530,6 +531,26 @@ struct NewTabButton: View {
                     .frame(height: min(CGFloat(shown.count) * 40, 280))
                 }
             }
+            if !model.databases.isEmpty {
+                Divider().padding(.vertical, 2)
+                header(L("Database"))
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(model.databases) { d in
+                            row {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "cylinder.split.1x2").foregroundStyle(Color(hex: d.color))
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(d.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                                        Text(d.engine.title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                            } action: { Task { await model.openDatabase(d) } }
+                        }
+                    }
+                }
+                .frame(height: min(CGFloat(model.databases.count) * 40, 200))
+            }
             Divider().padding(.vertical, 2)
             header(L("Shell lokal"))
             row { Label(L("Terminal lokal"), systemImage: "terminal") } action: { model.openLocalTerminal() }
@@ -574,7 +595,10 @@ struct TabStrip: View {
     var body: some View {
         HStack(spacing: 6) {
 
-            TabChip(isActive: model.activeSessionID == nil, ns: ns, onSelect: { model.showHome() }) {
+            TabChip(isActive: model.activeSessionID == nil && !model.dbTabActive, ns: ns, onSelect: {
+                if model.section == .database { model.dbWorkspace = nil }
+                model.showHome()
+            }) {
                 Image(systemName: "square.grid.2x2.fill")
                     .font(.system(size: 12))
                     .frame(width: 18)
@@ -585,6 +609,12 @@ struct TabStrip: View {
                 HStack(spacing: 6) {
                     ForEach(Array(model.sessions.enumerated()), id: \.element.id) { i, s in
                         SessionTab(session: s, index: i, ns: ns)
+                            .transition(.asymmetric(
+                                insertion: .scale(scale: 0.6, anchor: .leading).combined(with: .opacity),
+                                removal: .scale(scale: 0.8).combined(with: .opacity)))
+                    }
+                    ForEach(model.dbTabs, id: \.id) { ws in
+                        DbTab(ws: ws, ns: ns)
                             .transition(.asymmetric(
                                 insertion: .scale(scale: 0.6, anchor: .leading).combined(with: .opacity),
                                 removal: .scale(scale: 0.8).combined(with: .opacity)))
@@ -724,6 +754,42 @@ struct SessionTab: View {
         .onHover { hover = $0 }
         .help(index < 9 ? "\(session.host.displayAddress(hidden: hideAddresses))  ·  ⌘\(index + 1)"
                         : session.host.displayAddress(hidden: hideAddresses))
+    }
+}
+
+/// Tab koneksi database di bar atas (seperti tab SSH): klik = tampilkan, × = tutup.
+struct DbTab: View {
+    @Environment(AppModel.self) private var model
+    let ws: DbWorkspace
+    let ns: Namespace.ID
+    @State private var hover = false
+
+    private var active: Bool { model.dbTabActive && model.dbWorkspace === ws }
+
+    var body: some View {
+        TabChip(isActive: active, ns: ns, onSelect: { model.activateDb(ws) }) {
+            HStack(spacing: 7) {
+                Image(systemName: ws.caption == nil ? "cylinder.split.1x2.fill" : "doc.text")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color(hex: ws.conn.color))
+                Text(ws.caption ?? ws.conn.title)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: 150, alignment: .leading)
+                Button {
+                    model.closeDatabase(ws)
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                        .frame(width: 16, height: 16)
+                        .background(Theme.ink.opacity(hover ? 0.1 : 0), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hover || active ? 1 : 0)
+                .help(L("Tutup koneksi"))
+            }
+        }
+        .onHover { hover = $0 }
+        .help("\(ws.conn.title) · \(ws.conn.engine.title)")
     }
 }
 

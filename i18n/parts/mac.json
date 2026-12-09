@@ -1054,5 +1054,10 @@
  "Shell lokal": "Local shell",
  "Terminal lokal": "Local terminal",
  "Tab baru — pilih host atau terminal lokal": "New tab — pick a host or local terminal",
- "Pilih host atau terminal lokal": "Pick a host or local terminal"
+ "Pilih host atau terminal lokal": "Pick a host or local terminal",
+ "Ekspor hasil yang aktif (grid yang terakhir diklik, bergaris biru). Tiap grid juga punya tombol Ekspor CSV sendiri.": "Export the active result (the grid you clicked last, marked in blue). Each grid also has its own Export CSV button.",
+ "Pilih semua (⌘A)": "Select all (⌘A)",
+ "Seret untuk mengubah lebar kolom, klik ganda untuk menyesuaikan isi": "Drag to resize the column, double-click to fit its contents",
+ "{} sel disalin": "{} cells copied",
+ "⌘⏎ menjalankan teks yang diblok": "⌘⏎ runs the selected text"
 }

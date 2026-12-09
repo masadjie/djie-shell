@@ -193,7 +193,18 @@ final class DbWorkspace: Identifiable {
 
     // SQL
     var query = ""
-    var result: QueryResult?
+    /// Hasil tiap statement (multi-query), urut sesuai skrip.
+    var results: [StatementResult] = []
+    /// Hasil yang aktif (diekspor tombol Ekspor CSV di atas / tampil di mode Tab).
+    var resultIndex = 0
+    /// Lama seluruh skrip (ms).
+    var scriptMs: UInt64?
+    /// Naik setiap kali query dijalankan (tampilan hasil mulai dari awal: tinggi grid, lipatan).
+    var runSerial = 0
+    /// Hasil aktif.
+    var result: QueryResult? { results.indices.contains(resultIndex) ? results[resultIndex].result : nil }
+    /// Nama di tab atas untuk tab SQL tambahan (mis. definisi objek); nil = judul koneksi.
+    var caption: String?
     /// Riwayat query beserta database tempat dijalankan (nil = database aktif sesi).
     var history: [SqlHistoryItem] = []
     struct SqlHistoryItem: Hashable {
@@ -306,6 +317,7 @@ final class DbWorkspace: Identifiable {
         let dbs = (try? await session.databases()) ?? databases
         withAnimation(.djieSnappy) { databases = conn.engine == .sqlite ? ["main"] : dbs }
         for db in expanded { await loadTables(db) }
+        await refreshFolders()
         if let t = selectedTable, tab == .browse { await loadPage(t) }
     }
 
@@ -497,15 +509,22 @@ final class DbWorkspace: Identifiable {
         withAnimation(.djieSnappy) { running = true; error = nil }
         defer { withAnimation(.djieSnappy) { running = false } }
         do {
-            let r: QueryResult
+            // Semua statement dijalankan; tiap statement punya hasilnya sendiri
+            let script = try await session.runScript(database: target, sql: text)
             if let target {
-                r = try await session.runIn(database: target, sql: text)
                 activeDatabase = target
                 UserDefaults.standard.set(target, forKey: lastDbKey)
-            } else {
-                r = try await session.run(sql: text)
             }
-            withAnimation(.djie) { result = r }
+            withAnimation(.djie) {
+                results = script.results
+                scriptMs = script.elapsedMs
+                runSerial += 1
+                // Hasil SELECT pertama (kalau ada) jadi hasil aktif
+                resultIndex = script.results.firstIndex { !$0.result.columns.isEmpty } ?? 0
+                if let e = script.error {
+                    error = script.errorIndex.map { L("Statement ke-{} gagal: {}", $0, e) } ?? e
+                }
+            }
             let item = SqlHistoryItem(sql: text, db: target)
             if history.first != item { history.insert(item, at: 0); history = Array(history.prefix(30)) }
             // USE nama_db → ikuti di pohon (dan jadi target)
@@ -646,6 +665,167 @@ final class DbWorkspace: Identifiable {
         withAnimation(.djieSnappy) { advice = a }
     }
 
+    // MARK: Saran kolom (setelah WHERE, SELECT, ON, alias., …)
+
+    /// Kolom tabel yang disebut di query, untuk kata `word` di posisi `caret` (UTF-16).
+    func suggestColumns(caret: Int, word: String) async -> [ColumnHit] {
+        guard let session else { return [] }
+        let db = usesSqlTarget ? sqlTarget : (conn.engine.listsAcrossDatabases ? (selectedDb ?? activeDatabase) : nil)
+        return await session.columnSuggestions(sql: query, caret: UInt32(max(0, caret)), word: word, database: db, limit: 40)
+    }
+
+    // MARK: Folder objek (Views, Stored Procedures, Functions, … ala SSMS)
+
+    /// Folder yang terbuka di pohon, kunci "db|Folder" (juga grup: "db|Programmability", "db|FunctionsGroup", "db|TypesGroup").
+    var openFolders: Set<String> = []
+    /// Isi folder yang sudah dimuat (cache per database & jenis folder).
+    var folderItems: [String: [DbObject]] = [:]
+    /// Folder yang gagal dimuat: pesan singkat ("tidak ada akses" / error).
+    var folderErrors: [String: String] = [:]
+    var loadingFolders: Set<String> = []
+    /// Jumlah objek per folder per database (dimuat sekali saat grup dibuka).
+    var folderCounts: [String: [DbFolder: FolderCount]] = [:]
+    @ObservationIgnored private var countsLoading: Set<String> = []
+    @ObservationIgnored private var folders: [DbFolder]?
+
+    static func folderKey(_ db: String, _ folder: String) -> String { db + "|" + folder }
+
+    /// Folder yang dipakai engine ini (SQL Server: semua; PostgreSQL/MySQL: Views, Functions, Procedures; SQLite: Views).
+    var objectFolders: [DbFolder] {
+        if let folders { return folders }
+        let f = session?.objectFolders() ?? []
+        if session != nil { folders = f }
+        return f
+    }
+
+    /// Buka/tutup folder. Folder objek dimuat saat pertama dibuka; grup Programmability memuat jumlah per folder.
+    func toggleFolder(_ db: String, key: String, folder: DbFolder?) async {
+        let k = Self.folderKey(db, key)
+        withAnimation(.djieSnappy) {
+            if openFolders.contains(k) { openFolders.remove(k) } else { openFolders.insert(k) }
+        }
+        guard openFolders.contains(k) else { return }
+        if let f = folder, f != .tables, f != .views, folderItems[Self.folderKey(db, "\(f)")] == nil { await loadFolder(db, f) }
+        if key == "Programmability" { await loadCounts(db) }
+    }
+
+    func loadFolder(_ db: String, _ folder: DbFolder) async {
+        guard session != nil else { return }
+        let k = Self.folderKey(db, "\(folder)")
+        guard !loadingFolders.contains(k) else { return }
+        loadingFolders.insert(k)
+        defer { loadingFolders.remove(k) }
+        do {
+            if !conn.engine.listsAcrossDatabases, activeDatabase != db { try await useDatabase(db) }
+            let items = try await session!.loadObjects(database: db, folder: folder)
+            withAnimation(.djie) { folderItems[k] = items }
+            folderErrors[k] = nil
+        } catch {
+            let msg = error.djieMessage
+            folderErrors[k] = Self.permissionLike(msg) ? L("tidak ada akses") : msg
+            folderItems[k] = nil
+        }
+    }
+
+    /// Jumlah objek per folder (satu query per folder; folder tanpa akses tidak menggagalkan yang lain).
+    func loadCounts(_ db: String, force: Bool = false) async {
+        guard session != nil, force || folderCounts[db] == nil, !countsLoading.contains(db) else { return }
+        countsLoading.insert(db)
+        defer { countsLoading.remove(db) }
+        if !conn.engine.listsAcrossDatabases, activeDatabase != db { try? await useDatabase(db) }
+        let counts = await session!.objectCounts(database: db)
+        folderCounts[db] = Dictionary(counts.map { ($0.folder, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    static func permissionLike(_ m: String) -> Bool {
+        ["permission", "denied", "access", "Invalid object name"].contains { m.range(of: $0, options: .caseInsensitive) != nil }
+    }
+
+    /// Jumlah objek di folder: dari isi yang sudah dimuat, lalu dari hitungan; nil = belum diketahui.
+    func folderCount(_ db: String, _ f: DbFolder) -> (count: UInt64?, error: String?) {
+        if f == .tables || f == .views {
+            guard let t = dbTables[db] else { return (nil, nil) }
+            return (UInt64(t.filter { $0.isView == (f == .views) }.count), nil)
+        }
+        let k = Self.folderKey(db, "\(f)")
+        if let items = folderItems[k] { return (UInt64(items.count), nil) }
+        if let e = folderErrors[k] { return (nil, e) }
+        if let c = folderCounts[db]?[f] {
+            return (c.count, c.error.map { Self.permissionLike($0) ? L("tidak ada akses") : $0 })
+        }
+        return (nil, nil)
+    }
+
+    /// Muat ulang folder yang sedang terbuka (tombol Muat ulang).
+    private func refreshFolders() async {
+        folderItems = [:]
+        folderErrors = [:]
+        folderCounts = [:]
+        for k in openFolders {
+            guard let i = k.lastIndex(of: "|") else { continue }
+            let db = String(k[..<i])
+            let name = String(k[k.index(after: i)...])
+            guard expanded.contains(db) else { continue }
+            if name == "Programmability" { await loadCounts(db, force: true) }
+            else if let f = objectFolders.first(where: { "\($0)" == name }), f != .tables, f != .views { await loadFolder(db, f) }
+        }
+    }
+
+    /// Definisi objek (CREATE …), dibuka di tab SQL baru.
+    func objectDefinition(_ db: String, _ o: DbObject) async -> String? {
+        guard session != nil else { return nil }
+        do {
+            if !conn.engine.listsAcrossDatabases, activeDatabase != db { try await useDatabase(db) }
+            return try await session!.objectDefinition(database: db, obj: o)
+        } catch {
+            withAnimation(.djie) { self.error = error.djieMessage }
+            return nil
+        }
+    }
+
+    /// Skrip bantu (SELECT TOP 100, EXEC, contoh panggilan function, NEXT VALUE FOR) — tidak dijalankan.
+    func objectScript(_ db: String, _ o: DbObject, _ kind: DbScriptKind) async -> String? {
+        guard session != nil else { return nil }
+        do {
+            if !conn.engine.listsAcrossDatabases, activeDatabase != db { try await useDatabase(db) }
+            return try await session!.objectScript(database: db, obj: o, kind: kind)
+        } catch {
+            withAnimation(.djie) { self.error = error.djieMessage }
+            return nil
+        }
+    }
+
+    func quotedName(_ schema: String, _ name: String) -> String {
+        session?.quotedName(schema: schema, name: name) ?? (schema.isEmpty ? name : "\(schema).\(name)")
+    }
+
+    /// Taruh teks di editor tab SQL (tidak dijalankan), dengan target database `db`.
+    func putInEditor(_ db: String, _ sql: String) {
+        query = sql
+        if usesSqlTarget { setSqlTarget(db, manual: true) }
+        if selectedDb != db { selectedDb = db }
+        withAnimation(.djieSnappy) { tab = .sql }
+    }
+
+    /// Tab SQL baru (tab database baru di bar atas) yang memakai koneksi yang sama, berisi `sql`.
+    func cloneWithSql(_ db: String, _ sql: String) -> DbWorkspace {
+        let w = DbWorkspace(conn: conn)
+        w.session = session
+        w.ssh = ssh
+        w.folders = folders
+        w.status = .ready
+        w.databases = databases
+        w.dbTables = dbTables
+        w.expanded = expanded
+        w.activeDatabase = activeDatabase
+        w.targetDatabases = targetDatabases
+        w.selectedDb = db
+        w.query = sql
+        w.tab = .sql
+        if usesSqlTarget { w.sqlTarget = db; w.sqlTargetManual = true }
+        return w
+    }
+
     /// Hasil yang sedang tampil di tab aktif.
     var shownResult: QueryResult? {
         switch tab {
@@ -660,8 +840,14 @@ final class DbWorkspace: Identifiable {
     /// Simpan hasil yang tampil sebagai CSV.
     func exportCSV() {
         guard let r = shownResult, !r.columns.isEmpty else { return }
+        exportCSV(r, name: selectedTable?.name ?? L("hasil"))
+    }
+
+    /// Simpan satu hasil sebagai CSV (dipakai juga tombol Ekspor CSV per grid di tampilan bertumpuk).
+    func exportCSV(_ r: QueryResult, name: String) {
+        guard !r.columns.isEmpty else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = (selectedTable?.name ?? "hasil") + ".csv"
+        panel.nameFieldStringValue = name + ".csv"
         panel.allowedContentTypes = [.commaSeparatedText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         func esc(_ v: String?) -> String {

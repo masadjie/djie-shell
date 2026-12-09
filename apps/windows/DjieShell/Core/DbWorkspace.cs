@@ -150,7 +150,18 @@ internal sealed class DbWorkspace
     public bool IsFiltered => Filters.Length > 0;
 
     public string Query { get; set; } = "";
-    public QueryResult? Result { get; private set; }
+    /// <summary>Judul tab di bar atas (mis. nama objek untuk tab definisi); null = nama koneksi.</summary>
+    public string? Caption { get; set; }
+    /// <summary>Hasil yang sedang ditampilkan di tab SQL (salah satu dari <see cref="Results"/>).</summary>
+    public QueryResult? Result => Results.Length == 0 ? null : Results[Math.Clamp(ResultIndex, 0, Results.Length - 1)].Result;
+    /// <summary>Semua hasil query terakhir, satu per statement (SELECT → tabel, INSERT/UPDATE/DELETE → baris terpengaruh).</summary>
+    public StatementResult[] Results { get; private set; } = [];
+    public int ResultIndex { get; private set; }
+    /// <summary>Total waktu menjalankan semua statement.</summary>
+    public ulong ScriptMs { get; private set; }
+    public void ShowResult(int i) { ResultIndex = Math.Clamp(i, 0, Math.Max(0, Results.Length - 1)); Raise(); }
+    /// <summary>Hasil aktif tanpa menggambar ulang (tampilan bertumpuk: grid yang terakhir diklik).</summary>
+    public void SetActiveResult(int i) => ResultIndex = Math.Clamp(i, 0, Math.Max(0, Results.Length - 1));
     /// <summary>Riwayat query beserta database tempat dijalankan (null = database aktif sesi).</summary>
     public List<SqlHistoryItem> History { get; } = [];
     public sealed record SqlHistoryItem(string Sql, string? Db);
@@ -182,6 +193,10 @@ internal sealed class DbWorkspace
     public DbWorkspace(DbConnection conn) { Conn = conn; }
 
     private void Raise() => Changed?.Invoke();
+    /// <summary>Hanya isi pohon database yang berubah (buka/tutup database atau folder, isi folder dimuat):
+    /// halaman cukup menggambar ulang pohon, bukan editor & grid hasil.</summary>
+    public event Action? TreeChanged;
+    private void RaiseTree() => TreeChanged?.Invoke();
 
     public List<string> UserDatabases => Databases.Where(d => !Conn.Engine.SystemDatabases().Contains(d)).ToList();
     public List<string> SystemDbs => Databases.Where(d => Conn.Engine.SystemDatabases().Contains(d)).ToList();
@@ -236,16 +251,18 @@ internal sealed class DbWorkspace
 
     public async Task Toggle(string db, bool forceOpen = false)
     {
-        if (Expanded.Contains(db) && !forceOpen) { Expanded.Remove(db); Raise(); return; }
+        if (Expanded.Contains(db) && !forceOpen) { Expanded.Remove(db); RaiseTree(); return; }
         Expanded.Add(db);
-        Raise();
+        RaiseTree();
         if (!DbTables.ContainsKey(db)) await LoadTables(db);
+        // PostgreSQL/MySQL: Functions & Procedures langsung di bawah database → hitung saat database dibuka
+        if (HasFolder(DbFolder.Functions)) await LoadCounts(db);
     }
 
     public async Task LoadTables(string db)
     {
         if (_session == null) return;
-        LoadingDbs.Add(db); Raise();
+        LoadingDbs.Add(db); RaiseTree();
         try
         {
             DbTable[] t;
@@ -257,9 +274,9 @@ internal sealed class DbWorkspace
             }
             DbTables[db] = t;
         }
-        catch (Exception e) { Error = Errors.Text(e); }
+        catch (Exception e) { Error = Errors.Text(e); LoadingDbs.Remove(db); Raise(); return; }
         LoadingDbs.Remove(db);
-        Raise();
+        RaiseTree();
     }
 
     public async Task Refresh()
@@ -268,6 +285,7 @@ internal sealed class DbWorkspace
         if (UsesSqlTarget) _ = LoadCatalog(true);
         try { var dbs = (await _session.Databases()).ToList(); Databases = Conn.Engine == DbEngine.Sqlite ? ["main"] : dbs; } catch { }
         foreach (var db in Expanded.ToList()) await LoadTables(db);
+        await RefreshFolders();
         if (SelectedTable is { } t && CurrentTab == Tab.Browse) await LoadPage(t);
         Raise();
     }
@@ -475,7 +493,13 @@ internal sealed class DbWorkspace
         Running = true; Error = null; Raise();
         try
         {
-            Result = target != null ? await _session.RunIn(target, text) : await _session.Run(text);
+            // Semua statement dijalankan; tiap statement punya hasilnya sendiri
+            var script = await _session.RunScript(target, text);
+            Results = script.Results;
+            ScriptMs = script.ElapsedMs;
+            // Tampilkan hasil SELECT pertama (kalau ada), selain itu hasil pertama
+            ResultIndex = Math.Max(0, Array.FindIndex(Results, x => x.Result.Columns.Length > 0));
+            if (script.Error is { } err) Error = script.ErrorIndex is { } n ? L.T("Statement ke-{} gagal: {}", n, err) : err;
             if (target != null)
             {
                 ActiveDatabase = target;
@@ -504,6 +528,170 @@ internal sealed class DbWorkspace
         catch (Exception e) { Error = Errors.Text(e); }
         Running = false;
         Raise();
+    }
+
+    // MARK: Folder objek (Views, Stored Procedures, Functions, … ala SSMS)
+
+    /// <summary>Folder yang terbuka di pohon, kunci "db|Folder" (juga grup: "db|Programmability", "db|FunctionsGroup", "db|TypesGroup").</summary>
+    public HashSet<string> OpenFolders { get; } = [];
+    /// <summary>Isi folder yang sudah dimuat (cache per database & jenis folder).</summary>
+    public Dictionary<string, DbObject[]> FolderItems { get; } = [];
+    /// <summary>Folder yang gagal dimuat: pesan singkat ("tidak ada akses" / error).</summary>
+    public Dictionary<string, string> FolderErrors { get; } = [];
+    public HashSet<string> LoadingFolders { get; } = [];
+    /// <summary>Jumlah objek per folder per database (dimuat sekali saat grup dibuka).</summary>
+    public Dictionary<string, Dictionary<DbFolder, FolderCount>> FolderCounts { get; } = [];
+    private readonly HashSet<string> _countsLoading = [];
+
+    public static string FolderKey(string db, string folder) => db + "|" + folder;
+
+    /// <summary>Folder yang dipakai engine ini (SQL Server: semua; PostgreSQL/MySQL: Views, Functions, Procedures; SQLite: Views).</summary>
+    public DbFolder[] ObjectFolders => _folders ??= _session?.ObjectFolders() ?? [];
+    private DbFolder[]? _folders;
+
+    public bool HasFolder(DbFolder f) => ObjectFolders.Contains(f);
+
+    /// <summary>Buka/tutup folder. Folder objek dimuat saat pertama kali dibuka; grup Programmability memuat jumlah per folder.</summary>
+    public async Task ToggleFolder(string db, string key, DbFolder? folder)
+    {
+        var k = FolderKey(db, key);
+        if (!OpenFolders.Remove(k)) OpenFolders.Add(k);
+        RaiseTree();
+        if (!OpenFolders.Contains(k)) return;
+        if (folder is { } f && f is not (DbFolder.Tables or DbFolder.Views) && !FolderItems.ContainsKey(FolderKey(db, f.ToString())))
+            await LoadFolder(db, f);
+        if (key == "Programmability") await LoadCounts(db);
+    }
+
+    public async Task LoadFolder(string db, DbFolder folder)
+    {
+        if (_session is not { } s) return;
+        var k = FolderKey(db, folder.ToString());
+        if (!LoadingFolders.Add(k)) return;
+        RaiseTree();
+        try
+        {
+            if (!Conn.Engine.ListsAcrossDatabases() && ActiveDatabase != db) await UseDatabase(db);
+            FolderItems[k] = await _session!.LoadObjects(db, folder);
+            FolderErrors.Remove(k);
+        }
+        catch (Exception e)
+        {
+            var msg = Errors.Text(e);
+            FolderErrors[k] = PermissionLike(msg) ? L.T("tidak ada akses") : msg;
+            FolderItems.Remove(k);
+        }
+        LoadingFolders.Remove(k);
+        RaiseTree();
+    }
+
+    /// <summary>Jumlah objek per folder (satu query per folder; folder tanpa akses tidak menggagalkan yang lain).</summary>
+    public async Task LoadCounts(string db, bool force = false)
+    {
+        if (_session is not { } s || (!force && FolderCounts.ContainsKey(db)) || !_countsLoading.Add(db)) return;
+        try
+        {
+            if (!Conn.Engine.ListsAcrossDatabases() && ActiveDatabase != db) await UseDatabase(db);
+            var counts = await _session!.ObjectCounts(db);
+            FolderCounts[db] = counts.ToDictionary(c => c.Folder);
+        }
+        catch { }
+        _countsLoading.Remove(db);
+        RaiseTree();
+    }
+
+    private static bool PermissionLike(string m) =>
+        m.Contains("permission", StringComparison.OrdinalIgnoreCase) || m.Contains("denied", StringComparison.OrdinalIgnoreCase)
+        || m.Contains("access", StringComparison.OrdinalIgnoreCase) || m.Contains("Invalid object name", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Jumlah objek di folder: dari isi yang sudah dimuat, lalu dari hitungan; null = belum diketahui.</summary>
+    public (ulong? Count, string? Error) FolderCount(string db, DbFolder f)
+    {
+        if (f is DbFolder.Tables or DbFolder.Views)
+            return DbTables.TryGetValue(db, out var t) ? ((ulong)t.Count(x => x.IsView == (f == DbFolder.Views)), null) : (null, null);
+        var k = FolderKey(db, f.ToString());
+        if (FolderItems.TryGetValue(k, out var items)) return ((ulong)items.Length, null);
+        if (FolderErrors.TryGetValue(k, out var err)) return (null, err);
+        if (FolderCounts.TryGetValue(db, out var c) && c.TryGetValue(f, out var fc))
+            return (fc.Count, fc.Error is { } e ? (PermissionLike(e) ? L.T("tidak ada akses") : e) : null);
+        return (null, null);
+    }
+
+    /// <summary>Muat ulang folder yang sedang terbuka (tombol Muat ulang).</summary>
+    private async Task RefreshFolders()
+    {
+        FolderItems.Clear();
+        FolderErrors.Clear();
+        FolderCounts.Clear();
+        foreach (var k in OpenFolders.ToList())
+        {
+            var i = k.LastIndexOf('|');
+            var db = k[..i];
+            var name = k[(i + 1)..];
+            if (!Expanded.Contains(db)) continue;
+            if (name == "Programmability") await LoadCounts(db, true);
+            else if (Enum.TryParse<DbFolder>(name, out var f) && f is not (DbFolder.Tables or DbFolder.Views)) await LoadFolder(db, f);
+        }
+        if (!HasFolder(DbFolder.Assemblies))
+            foreach (var db in Expanded.ToList()) await LoadCounts(db, true);
+    }
+
+    /// <summary>Definisi objek (CREATE …), dibuka di tab SQL baru.</summary>
+    public async Task<string?> ObjectDefinition(string db, DbObject o)
+    {
+        if (_session is not { } s) return null;
+        try
+        {
+            if (!Conn.Engine.ListsAcrossDatabases() && ActiveDatabase != db) await UseDatabase(db);
+            return await _session!.ObjectDefinition(db, o);
+        }
+        catch (Exception e) { Error = Errors.Text(e); Raise(); return null; }
+    }
+
+    /// <summary>Skrip bantu (SELECT TOP 100, EXEC, contoh panggilan function, NEXT VALUE FOR) — tidak dijalankan.</summary>
+    public async Task<string?> ObjectScript(string db, DbObject o, DbScriptKind kind)
+    {
+        if (_session is not { } s) return null;
+        try
+        {
+            if (!Conn.Engine.ListsAcrossDatabases() && ActiveDatabase != db) await UseDatabase(db);
+            return await _session!.ObjectScript(db, o, kind);
+        }
+        catch (Exception e) { Error = Errors.Text(e); Raise(); return null; }
+    }
+
+    public string QuotedName(string schema, string name) => _session?.QuotedName(schema, name) ?? $"{schema}.{name}";
+
+    /// <summary>Taruh teks di editor tab SQL (tidak dijalankan), dengan target database <paramref name="db"/>.</summary>
+    public async Task PutInEditor(string db, string sql)
+    {
+        Query = sql;
+        if (UsesSqlTarget) SetSqlTarget(db, true);
+        if (SelectedDb != db) SelectedDb = db;
+        await SetTab(Tab.Sql);
+        Raise();
+    }
+
+    /// <summary>Tab SQL baru (tab database baru di bar atas) yang memakai koneksi yang sama, berisi <paramref name="sql"/>.</summary>
+    public DbWorkspace CloneWithSql(string db, string sql)
+    {
+        var w = new DbWorkspace(Conn)
+        {
+            _session = _session,
+            _ssh = _ssh,
+            _folders = _folders,
+            State = Status.Ready,
+            Databases = Databases,
+            TargetDatabases = TargetDatabases,
+            ActiveDatabase = ActiveDatabase,
+            SelectedDb = db,
+            CurrentTab = Tab.Sql,
+            Query = sql,
+        };
+        foreach (var (k, v) in DbTables) w.DbTables[k] = v;
+        w.Expanded.Add(db);
+        if (UsesSqlTarget) { w.SqlTarget = db; w.SqlTargetManual = true; }
+        return w;
     }
 
     // MARK: Target database tab SQL
@@ -618,6 +806,14 @@ internal sealed class DbWorkspace
     {
         if (!UsesSqlTarget || _session is not { } s || word.Length == 0) return [];
         try { return s.CatalogSearch(word, SqlTarget, limit); } catch { return []; }
+    }
+
+    /// <summary>Saran kolom untuk kata yang sedang diketik (setelah WHERE, SELECT, ON, alias., …), dari tabel
+    /// yang disebut query. Kosong bila tidak ada.</summary>
+    public async Task<ColumnHit[]> SuggestColumns(string sql, int caret, string word)
+    {
+        if (_session is not { } s || !Conn.Engine.IsSql()) return [];
+        try { return await s.ColumnSuggestions(sql, (uint)caret, word, UsesSqlTarget ? SqlTarget : null, 40); } catch { return []; }
     }
 
     /// <summary>Tabel database yang sedang dibuka (autocomplete engine tanpa katalog lintas database).</summary>

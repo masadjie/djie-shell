@@ -69,7 +69,12 @@ internal sealed class AppModel
     public bool TeamBusy { get; private set; }
     public string? TeamError { get; set; }
     private DispatcherQueueTimer? _teamTimer;
+    /// <summary>Koneksi database yang sedang dibuka (tab database aktif).</summary>
     public DbWorkspace? DbWorkspace { get; private set; }
+    /// <summary>Semua koneksi database yang terbuka, tampil sebagai tab di bar tab (seperti tab SSH).</summary>
+    public List<DbWorkspace> DbTabs { get; } = [];
+    /// <summary>Tab database yang sedang tampil di layar (bukan terminal, bukan halaman lain).</summary>
+    public bool DbTabActive(DbWorkspace ws) => HomeShown && Section == Section.Database && DbWorkspace == ws;
 
     public string? AccountEmail { get; private set; }
     public string? PendingAccountEmail { get; set; }
@@ -77,7 +82,18 @@ internal sealed class AppModel
     public string? ProfileName { get; private set; } = Settings.Str(Settings.ProfileName);
 
     public List<TerminalSession> Sessions { get; } = [];
-    public Guid? ActiveSessionId { get; private set; }
+    private Guid? _activeSessionId;
+    /// <summary>Sesi yang tampil / fokus. Di workspace = sesi panel yang fokus (null bila panel itu kosong).
+    /// Memilih sesi di luar workspace yang tampil otomatis meninggalkan workspace itu.</summary>
+    public Guid? ActiveSessionId
+    {
+        get => _activeSessionId;
+        private set
+        {
+            _activeSessionId = value;
+            if (ActiveWorkspaceId != null && (value is not { } id || ActiveWorkspace?.Contains(id) != true)) ActiveWorkspaceId = null;
+        }
+    }
 
     /// <summary>Panel Info server (spesifikasi & grafik) untuk host di tab aktif.</summary>
     public bool ShowServerInfo { get; private set; }
@@ -193,7 +209,12 @@ internal sealed class AppModel
         });
     }
 
-    public void Raise(string what) => Changed?.Invoke(what);
+    public void Raise(string what)
+    {
+        // Susunan sesi / broadcast berubah → perbarui panel mana yang menahan Enter untuk diperiksa
+        if (what == "sessions") SyncBroadcastGuard();
+        Changed?.Invoke(what);
+    }
 
     // MARK: Tampilan
 
@@ -454,12 +475,15 @@ internal sealed class AppModel
         Tunnels.StopAll();
         _syncCts?.Cancel();
         Sessions.Clear();
+        Workspaces.Clear();
         ActiveSessionId = null;
+        ActiveWorkspaceId = null;
         _vault = null;
         Hosts = []; Keys = []; Snippets = []; Forwards = []; Logs = []; Databases = [];
         Teams = []; TeamKeys = []; TeamInvites = []; TeamError = null;
         _teamTimer?.Stop();
         DbWorkspace = null;
+        DbTabs.Clear();
         EditingHost = null;
         Selection.Clear();
         Dashboard.Reset();
@@ -538,7 +562,7 @@ internal sealed class AppModel
         }
         Dashboard.Alerts = on;
         if (on) { Dashboard.Monitoring = true; Dashboard.Start(); Flash(L.T("Notifikasi aktif — Dashboard memantau semua server di latar belakang")); }
-        else if (Section != Section.Dashboard || ActiveSessionId != null) Dashboard.Stop();
+        else if (Section != Section.Dashboard || !HomeShown) Dashboard.Stop();
         Raise("dashboard");
     }
 
@@ -691,6 +715,8 @@ internal sealed class AppModel
 
     public void Navigate(Section s)
     {
+        // Menu samping "Database" = daftar koneksi; koneksi yang terbuka tetap ada sebagai tab
+        if (s == Section.Database) DbWorkspace = null;
         Section = s;
         ActiveSessionId = null;
         Raise("nav");
@@ -797,22 +823,64 @@ internal sealed class AppModel
 
     public void Delete(DbConnection c)
     {
-        if (DbWorkspace?.Conn.Id == c.Id) DbWorkspace = null;
+        DbTabs.RemoveAll(w => w.Conn.Id == c.Id);
+        if (DbWorkspace?.Conn.Id == c.Id) DbWorkspace = DbTabs.LastOrDefault();
         try { _vault?.DeleteDatabase(c.Id); } catch { }
         DataChanged();
     }
 
-    public async Task OpenDatabase(DbConnection c)
+    /// <summary>Buka koneksi database sebagai tab. Sudah terbuka: pindah ke tab itu (kecuali <paramref name="duplicate"/>).</summary>
+    public async Task OpenDatabase(DbConnection c, bool duplicate = false)
     {
+        if (!duplicate && DbTabs.FirstOrDefault(w => w.Conn.Id == c.Id) is { } open)
+        {
+            ActivateDb(open);
+            if (open.State == DbWorkspace.Status.Failed) await open.Connect(SshTarget(c.SshHostId));
+            return;
+        }
         var ws = new DbWorkspace(c);
+        DbTabs.Add(ws);
         DbWorkspace = ws;
         Section = Section.Database;
         ActiveSessionId = null;
         Raise("nav");
+        Raise("sessions");
         await ws.Connect(SshTarget(c.SshHostId));
+        Raise("session");
     }
 
-    public void CloseDatabase() { DbWorkspace = null; Raise("db"); }
+    /// <summary>Tambah tab database yang sudah tersambung (mis. tab SQL berisi definisi objek) lalu tampilkan.</summary>
+    public void AddDbTab(DbWorkspace ws)
+    {
+        var at = DbWorkspace != null ? DbTabs.IndexOf(DbWorkspace) + 1 : DbTabs.Count;
+        DbTabs.Insert(Math.Clamp(at, 0, DbTabs.Count), ws);
+        ActivateDb(ws);
+        Raise("sessions");
+    }
+
+    /// <summary>Tampilkan tab database.</summary>
+    public void ActivateDb(DbWorkspace ws)
+    {
+        DbWorkspace = ws;
+        Section = Section.Database;
+        ActiveSessionId = null;
+        Raise("nav");
+        Raise("db");
+    }
+
+    /// <summary>Tutup tab database (default: yang aktif); pindah ke tab database sebelumnya bila ada.</summary>
+    public void CloseDatabase(DbWorkspace? ws)
+    {
+        ws ??= DbWorkspace;
+        if (ws == null) return;
+        var idx = DbTabs.IndexOf(ws);
+        DbTabs.Remove(ws);
+        if (DbWorkspace == ws) DbWorkspace = DbTabs.Count == 0 ? null : DbTabs[Math.Clamp(idx - 1, 0, DbTabs.Count - 1)];
+        Raise("db");
+        Raise("sessions");
+    }
+
+    public void CloseDatabase() => CloseDatabase(null);
 
     /// <summary>Target SSH dari host tersimpan (untuk tunnel database & SFTP).</summary>
     public SshTarget? SshTarget(string? id)
@@ -913,7 +981,7 @@ internal sealed class AppModel
         await Task.Delay(3000);
         OpenSplit(Dashboard.SelectedIds, true);
         Dashboard.Selection.Clear();
-        for (int i = 0; i < 60 && Sessions.Any(s => SplitIds.Contains(s.Id) && s.State != TerminalSession.Status.Connected); i++) await Task.Delay(500);
+        for (int i = 0; i < 60 && Sessions.Any(s => ActiveWorkspace?.Contains(s.Id) == true && s.State != TerminalSession.Status.Connected); i++) await Task.Delay(500);
         await Task.Delay(1500);
         ActiveSession?.Send(typed.Replace("\\r", "\r"));
     }
@@ -921,12 +989,17 @@ internal sealed class AppModel
     private async Task DemoSplit(int n)
     {
         OpenLocalTerminal();
-        for (int i = 1; i < n; i++) SplitDuplicate();
+        if (ActiveSession is { } first && WrapActive() is { } w)
+        {
+            for (int i = 1; i < n; i++) w.Split(w.Panes()[^1], i % 2 == 1 ? SplitAxis.Columns : SplitAxis.Rows, true, NewSessionLike(first).Id);
+            Show(w);
+            Raise("sessions");
+        }
         if (Environment.GetEnvironmentVariable("DJIE_DEMO_BROADCAST") == "1") ToggleBroadcast();
         if (Environment.GetEnvironmentVariable("DJIE_DEMO_SPLIT_TYPE") is { } typed)
         {
             // Tunggu semua panel tersambung (shell di VM bisa lambat)
-            for (int i = 0; i < 60 && Sessions.Any(s => SplitIds.Contains(s.Id) && s.State != TerminalSession.Status.Connected); i++) await Task.Delay(500);
+            for (int i = 0; i < 60 && Sessions.Any(s => ActiveWorkspace?.Contains(s.Id) == true && s.State != TerminalSession.Status.Connected); i++) await Task.Delay(500);
             await Task.Delay(1500);
             ActiveSession?.Send(typed.Replace("\\r", "\r"));
         }
@@ -1020,137 +1093,600 @@ internal sealed class AppModel
 
     public void Close(TerminalSession s)
     {
+        if (WorkspaceOf(s.Id) is { } w && w.PaneOf(s.Id) is { } pane) { ClosePane(w, pane); return; }
+        var entries = TabEntries();
+        var idx = entries.IndexOf(s);
         s.Terminate();
-        var idx = Sessions.IndexOf(s);
-        if (idx < 0) return;
-        SplitIds.Remove(s.Id);
-        if (SplitIds.Count < 2) { SplitIds.Clear(); Broadcast = false; }
-        Sessions.RemoveAt(idx);
-        if (ActiveSessionId == s.Id) ActiveSessionId = Sessions.Count == 0 ? null : Sessions[Math.Max(0, idx - 1)].Id;
+        if (!Sessions.Remove(s)) return;
+        if (ActiveSessionId == s.Id) ShowNeighbour(idx);
         Raise("sessions");
     }
 
-    public void Activate(TerminalSession s) { ActiveSessionId = s.Id; Raise("sessions"); s.Focus(); }
+    /// <summary>Tampilkan tab di sebelah kiri tab yang baru ditutup (atau beranda bila tidak ada tab lagi).</summary>
+    private void ShowNeighbour(int closedIndex)
+    {
+        var entries = TabEntries();
+        if (entries.Count == 0) { ActiveSessionId = null; return; }
+        ShowEntry(entries[Math.Clamp(closedIndex - 1, 0, entries.Count - 1)]);
+    }
+
+    private void ShowEntry(object e)
+    {
+        if (e is TermWorkspace w) Show(w);
+        else if (e is TerminalSession s) ActiveSessionId = s.Id;
+    }
+
+    public void Activate(TerminalSession s)
+    {
+        if (WorkspaceOf(s.Id) is { } w && w.PaneOf(s.Id) is { } pane) { FocusWorkspacePane(w, pane); return; }
+        ActiveSessionId = s.Id;
+        Raise("sessions");
+        s.Focus();
+    }
 
     public TerminalSession? ActiveSession => Sessions.FirstOrDefault(s => s.Id == ActiveSessionId);
+    public TerminalSession? SessionById(Guid id) => Sessions.FirstOrDefault(s => s.Id == id);
 
-    public void CloseActive() { if (ActiveSession is { } s) Close(s); }
+    public void CloseActive()
+    {
+        if (ActiveWorkspace is { } w) ClosePane(w, w.Focused);
+        else if (ActiveSession is { } s) Close(s);
+    }
 
+    /// <summary>Tab ke-n (Ctrl+Shift+1…9) menurut urutan di strip: tab sesi lalu workspace.</summary>
     public void FocusTab(int n)
     {
         if (n == 0) { ShowHome(); return; }
-        if (n >= 1 && n <= Sessions.Count) Activate(Sessions[n - 1]);
+        var entries = TabEntries();
+        if (n >= 1 && n <= entries.Count) ActivateEntry(entries[n - 1]);
     }
 
     public void CycleTab(int dir)
     {
-        if (Sessions.Count == 0) return;
-        var i = Sessions.FindIndex(s => s.Id == ActiveSessionId);
-        var next = i < 0 ? 0 : (i + dir + Sessions.Count) % Sessions.Count;
-        Activate(Sessions[next]);
+        var entries = TabEntries();
+        if (entries.Count == 0) return;
+        var i = entries.IndexOf((object?)ActiveWorkspace ?? ActiveSession!);
+        var next = i < 0 ? 0 : (i + dir + entries.Count) % entries.Count;
+        ActivateEntry(entries[next]);
+    }
+
+    private void ActivateEntry(object e)
+    {
+        if (e is TermWorkspace w) ActivateWorkspace(w);
+        else if (e is TerminalSession s) Activate(s);
     }
 
     public void SessionStatusChanged() => Raise("sessions");
 
-    // MARK: Split & broadcast
-
-    /// <summary>Tab yang ditampilkan berdampingan (2–4); tampil saat tab aktif termasuk di dalamnya.</summary>
-    public List<Guid> SplitIds { get; } = [];
-    /// <summary>Ketikan di satu panel dikirim ke semua panel split.</summary>
-    public bool Broadcast { get; private set; }
-    public const int MaxSplit = 4;
-
-    public bool SplitVisible => SplitIds.Count > 1 && ActiveSessionId is { } a && SplitIds.Contains(a);
-    public bool CanSplit => ActiveSession != null && (!SplitVisible || SplitIds.Count < MaxSplit);
-
-    private void AddToSplit(Guid id)
+    /// <summary>Sesi baru (belum ditampilkan) — sudah terdaftar di <see cref="Sessions"/>.</summary>
+    private TerminalSession NewSession(Host h, LocalShell? local = null)
     {
-        if (ActiveSessionId is not { } active) return;
-        if (!SplitVisible) { SplitIds.Clear(); SplitIds.Add(active); }
-        if (!SplitIds.Contains(id) && SplitIds.Count < MaxSplit) SplitIds.Add(id);
-        ActiveSessionId = id;
+        var s = local != null
+            ? new TerminalSession(h, null, null, null, this, local)
+            : new TerminalSession(h, KeyById(h.KeyId), HostById(h.JumpHostId), null, this);
+        s.Changed += () => Raise("session");
+        Sessions.Add(s);
+        return s;
+    }
+
+    /// <summary>Sesi baru ke host / shell yang sama (koneksi terpisah).</summary>
+    private TerminalSession NewSessionLike(TerminalSession src) =>
+        src.Local is { } l ? NewSession(src.Host, l) : NewSession(HostById(src.Host.Id) ?? src.Host);
+
+    // MARK: Workspace (panel terbagi) & broadcast
+
+    /// <summary>Workspace yang terbuka — tampil sebagai tab setelah tab sesi biasa.</summary>
+    public List<TermWorkspace> Workspaces { get; } = [];
+    public Guid? ActiveWorkspaceId { get; private set; }
+    public TermWorkspace? ActiveWorkspace => ActiveWorkspaceId is { } id ? Workspaces.FirstOrDefault(w => w.Id == id) : null;
+    public TermWorkspace? WorkspaceOf(Guid sessionId) => Workspaces.FirstOrDefault(w => w.Contains(sessionId));
+    /// <summary>Tidak ada tab terminal / workspace yang tampil (halaman menu samping).</summary>
+    public bool HomeShown => ActiveSessionId == null && ActiveWorkspaceId == null;
+    /// <summary>Broadcast menyala di workspace yang sedang tampil.</summary>
+    public bool Broadcast => ActiveWorkspace?.Broadcast == true;
+    /// <summary>Panel maksimal saat membuka banyak server sekaligus dari Dashboard (biaya WebView2 per panel).</summary>
+    public const int MaxSplit = 9;
+    /// <summary>Diisi halaman: cukup ruang untuk membagi panel ini (tiap panel minimal ~200 px)?</summary>
+    public Func<TermWorkspace, WsPane, SplitAxis, bool>? PaneHasRoom { get; set; }
+
+    /// <summary>Urutan tab di strip: sesi lepas (bukan di workspace), lalu workspace.</summary>
+    public List<object> TabEntries() => [.. Sessions.Where(s => WorkspaceOf(s.Id) == null), .. Workspaces];
+
+    private void Show(TermWorkspace w)
+    {
+        ActiveSessionId = w.Focused.SessionId;
+        ActiveWorkspaceId = w.Id;
+    }
+
+    private string NextWorkspaceName()
+    {
+        var baseName = L.T("Workspace");
+        for (int n = 1; ; n++)
+        {
+            var name = n == 1 ? baseName : $"{baseName} {n}";
+            if (!Workspaces.Any(w => w.Name == name)) return name;
+        }
+    }
+
+    /// <summary>Workspace baru dengan tata letak preset; panel kosong menampilkan pemilih host.</summary>
+    public TermWorkspace NewWorkspace(WsPreset preset = WsPreset.One)
+    {
+        var w = new TermWorkspace(NextWorkspaceName(), TermWorkspace.Build(preset));
+        Workspaces.Add(w);
+        Show(w);
+        Raise("sessions");
+        return w;
+    }
+
+    public void ActivateWorkspace(TermWorkspace w)
+    {
+        Show(w);
+        Raise("sessions");
+        if (w.Focused.SessionId is { } id) SessionById(id)?.Focus();
+    }
+
+    public void RenameWorkspace(TermWorkspace w, string name)
+    {
+        name = name.Trim();
+        if (name.Length == 0 || name == w.Name) return;
+        w.Name = name;
+        Raise("session");
+    }
+
+    /// <summary>Tutup workspace beserta semua sesinya (broadcast ikut mati).</summary>
+    public void CloseWorkspace(TermWorkspace w)
+    {
+        var idx = TabEntries().IndexOf(w);
+        w.Broadcast = false;
+        foreach (var id in w.SessionIds.ToList())
+            if (SessionById(id) is { } s) { s.Terminate(); Sessions.Remove(s); }
+        Workspaces.Remove(w);
+        if (ActiveWorkspaceId == w.Id) { ActiveWorkspaceId = null; ShowNeighbour(idx); }
         Raise("sessions");
     }
 
-    public void SplitWith(TerminalSession s) => AddToSplit(s.Id);
+    /// <summary>Bubarkan workspace: semua sesinya menjadi tab biasa (koneksi tidak diputus).</summary>
+    public void DissolveWorkspace(TermWorkspace w)
+    {
+        var focus = w.Focused.SessionId ?? w.SessionIds.Cast<Guid?>().FirstOrDefault();
+        var wasActive = ActiveWorkspaceId == w.Id;
+        w.Broadcast = false;
+        Workspaces.Remove(w);
+        if (wasActive) { ActiveWorkspaceId = null; ActiveSessionId = focus; }
+        Raise("sessions");
+        if (wasActive && focus is { } f) SessionById(f)?.Focus();
+    }
 
+    /// <summary>Panel yang diklik / dipilih jadi fokus (dan workspace-nya tampil).</summary>
+    public void FocusWorkspacePane(TermWorkspace w, WsPane p, bool focusTerminal = true)
+    {
+        var switched = ActiveWorkspaceId != w.Id;
+        var changed = switched || w.FocusedPaneId != p.Id;
+        w.FocusedPaneId = p.Id;
+        Show(w);
+        if (switched) Raise("sessions");
+        else if (changed) Raise("pane");
+        if (focusTerminal && p.SessionId is { } id) SessionById(id)?.Focus();
+    }
+
+    /// <summary>Terminal di panel mendapat fokus (klik di dalamnya) → panel itu jadi fokus.</summary>
+    public void FocusPane(Guid sessionId)
+    {
+        if (ActiveWorkspace is not { } w || w.PaneOf(sessionId) is not { } p || w.FocusedPaneId == p.Id) return;
+        FocusWorkspacePane(w, p, false);
+    }
+
+    /// <summary>Bagi panel. duplicate: panel baru langsung tersambung ke host yang sama (sesi terpisah);
+    /// tanpa itu (atau panel kosong) panel baru menampilkan pemilih host.</summary>
+    public void SplitPane(TermWorkspace w, WsPane p, SplitAxis axis, bool duplicate = false)
+    {
+        if (PaneHasRoom?.Invoke(w, p, axis) == false)
+        {
+            Flash(L.T("Panel terlalu kecil untuk dibagi lagi (minimal {} px per panel)", (int)TermWorkspace.MinPane));
+            return;
+        }
+        Guid? sid = duplicate && p.SessionId is { } id && SessionById(id) is { } src ? NewSessionLike(src).Id : null;
+        var fresh = w.Split(p, axis, true, sid);
+        w.MaximizedPaneId = null;
+        w.FocusedPaneId = fresh.Id;
+        Show(w);
+        Raise("sessions");
+    }
+
+    /// <summary>Bagi tab / panel aktif (Ctrl+Shift+D). Tab biasa diubah menjadi workspace berisi tab itu + panel baru.</summary>
+    public void SplitActive(SplitAxis axis, bool duplicate = true)
+    {
+        var w = ActiveWorkspace ?? WrapActive();
+        if (w != null) SplitPane(w, w.Focused, axis, duplicate);
+    }
+
+    /// <summary>Jadikan tab aktif (sesi lepas) workspace berisi satu panel.</summary>
+    private TermWorkspace? WrapActive()
+    {
+        if (ActiveSession is not { } s || WorkspaceOf(s.Id) != null) return null;
+        var w = new TermWorkspace(NextWorkspaceName(), new WsPane { SessionId = s.Id });
+        Workspaces.Add(w);
+        return w;
+    }
+
+    /// <summary>Gabungkan tab lain ke samping panel aktif (tab aktif dijadikan workspace bila belum).</summary>
+    public void SplitWith(TerminalSession other)
+    {
+        if (WorkspaceOf(other.Id) != null) return;
+        var w = ActiveWorkspace ?? WrapActive();
+        if (w == null) return;
+        if (PaneHasRoom?.Invoke(w, w.Focused, SplitAxis.Columns) == false)
+        {
+            Flash(L.T("Panel terlalu kecil untuk dibagi lagi (minimal {} px per panel)", (int)TermWorkspace.MinPane));
+            Show(w); Raise("sessions");
+            return;
+        }
+        var fresh = w.Split(w.Focused, SplitAxis.Columns, true, other.Id);
+        w.MaximizedPaneId = null;
+        w.FocusedPaneId = fresh.Id;
+        Show(w);
+        Raise("sessions");
+    }
+
+    /// <summary>Panel baru ke host lain di samping panel aktif.</summary>
     public void SplitNew(Host h)
     {
-        if (!CanSplit) return;
-        var s = new TerminalSession(h, KeyById(h.KeyId), HostById(h.JumpHostId), null, this);
-        Sessions.Add(s);
-        AddToSplit(s.Id);
+        var w = ActiveWorkspace ?? WrapActive();
+        if (w == null) return;
+        if (PaneHasRoom?.Invoke(w, w.Focused, SplitAxis.Columns) == false)
+        {
+            Flash(L.T("Panel terlalu kecil untuk dibagi lagi (minimal {} px per panel)", (int)TermWorkspace.MinPane));
+            Show(w); Raise("sessions");
+            return;
+        }
+        var fresh = w.Split(w.Focused, SplitAxis.Columns, true, NewSession(h).Id);
+        w.MaximizedPaneId = null;
+        w.FocusedPaneId = fresh.Id;
+        Show(w);
+        Raise("sessions");
     }
 
-    /// <summary>Buka beberapa host sekaligus dalam satu split (dari Dashboard), opsional langsung broadcast.</summary>
+    /// <summary>Buka host (atau shell lokal) di panel kosong.</summary>
+    public void OpenInPane(TermWorkspace w, WsPane p, Host? h, LocalShell? local = null)
+    {
+        if (p.SessionId != null) return;
+        var s = local != null ? NewSession(local.AsHost(), local) : NewSession(h!);
+        p.SessionId = s.Id;
+        w.FocusedPaneId = p.Id;
+        Show(w);
+        Raise("sessions");
+    }
+
+    /// <summary>Tutup panel beserta sesinya; panel terakhir menjadi panel kosong (workspace tetap terbuka).</summary>
+    public void ClosePane(TermWorkspace w, WsPane p)
+    {
+        if (p.SessionId is { } id && SessionById(id) is { } s) { s.Terminate(); Sessions.Remove(s); }
+        w.Remove(p);
+        if (w.SessionIds.Count() < 2) w.Broadcast = false;
+        if (ActiveWorkspaceId == w.Id) Show(w);
+        Raise("sessions");
+        if (ActiveWorkspaceId == w.Id && w.Focused.SessionId is { } f) SessionById(f)?.Focus();
+    }
+
+    /// <summary>Panel memenuhi workspace, atau kembali ke tata letak semula.</summary>
+    public void ToggleMaximize(TermWorkspace w, WsPane p)
+    {
+        w.MaximizedPaneId = w.MaximizedPaneId == p.Id ? null : p.Id;
+        w.FocusedPaneId = p.Id;
+        Show(w);
+        Raise("pane");
+        if (p.SessionId is { } id) SessionById(id)?.Focus();
+    }
+
+    /// <summary>Terapkan preset. Sesi yang tidak kebagian panel menjadi tab biasa (tidak diputus).</summary>
+    public void ApplyPreset(TermWorkspace w, WsPreset preset)
+    {
+        var overflow = w.ApplyPreset(preset);
+        if (overflow.Count > 0) Flash(L.T("{} sesi dipindah ke tab tersendiri", overflow.Count));
+        if (w.SessionIds.Count() < 2) w.Broadcast = false;
+        Show(w);
+        Raise("sessions");
+    }
+
+    /// <summary>Buka beberapa host sekaligus dalam satu workspace (dari Dashboard), opsional langsung broadcast.</summary>
     public void OpenSplit(IEnumerable<string> ids, bool broadcast)
     {
-        var hs = ids.Select(HostById).OfType<Host>().Take(MaxSplit).ToList();
-        if (hs.Count == 0) return;
-        var created = hs.Select(h => new TerminalSession(h, KeyById(h.KeyId), HostById(h.JumpHostId), null, this)).ToList();
-        Sessions.AddRange(created);
-        SplitIds.Clear();
-        if (created.Count > 1) SplitIds.AddRange(created.Select(c => c.Id));
-        ActiveSessionId = created[0].Id;
-        Broadcast = broadcast && created.Count > 1;
+        const int max = MaxSplit;
+        var all = ids.Select(HostById).OfType<Host>().ToList();
+        if (all.Count == 0) return;
+        if (all.Count > max) Flash(L.T("Workspace dibatasi {} panel — {} host lain tidak dibuka", max, all.Count - max));
+        var hs = all.Take(max).ToList();
+        var w = new TermWorkspace(NextWorkspaceName(), TermWorkspace.GridFor(hs.Count));
+        var panes = w.Panes();
+        for (int i = 0; i < hs.Count; i++) panes[i].SessionId = NewSession(hs[i]).Id;
+        w.Broadcast = broadcast && hs.Count > 1;
+        Workspaces.Add(w);
+        Show(w);
         Raise("sessions");
     }
 
-    /// <summary>Panel baru ke host yang sama dengan tab aktif (Ctrl+Shift+D).</summary>
-    public void SplitDuplicate()
+    /// <summary>
+    /// Tempatkan sesi (tab biasa, atau panel dari workspace mana pun) pada panel target: tepi = bagi panel itu,
+    /// tengah = tukar isi (isi lama panel target pindah ke asal sesi, atau menjadi tab bila sesi berasal dari tab).
+    /// Sesi tidak diputus — hanya tempat tampilnya yang berubah.
+    /// </summary>
+    public void Dock(Guid sessionId, TermWorkspace target, WsPane? targetPane, DockZone zone)
     {
-        if (ActiveSession is not { } s || !CanSplit) return;
-        if (s.IsLocal)
+        if (SessionById(sessionId) is null) return;
+        targetPane ??= target.Focused;
+        var from = WorkspaceOf(sessionId);
+        var fromPane = from?.PaneOf(sessionId);
+        if (fromPane == targetPane) return;
+        if (zone == DockZone.Center)
         {
-            var n = new TerminalSession(s.Host, null, null, null, this, s.Local ?? LocalShell.Default);
-            Sessions.Add(n);
-            AddToSplit(n.Id);
+            var displaced = targetPane.SessionId;
+            if (fromPane != null)
+            {
+                fromPane.SessionId = displaced;
+                // Pindah ke panel kosong di workspace lain: panel asal yang kini kosong dibuang
+                if (displaced == null && from != target) from!.Remove(fromPane);
+            }
+            targetPane.SessionId = sessionId;
+            target.FocusedPaneId = targetPane.Id;
         }
-        else SplitNew(s.Host);
-    }
-
-    public void RemoveFromSplit(Guid id)
-    {
-        SplitIds.Remove(id);
-        if (SplitIds.Count < 2) { SplitIds.Clear(); Broadcast = false; }
+        else
+        {
+            var axis = zone is DockZone.Left or DockZone.Right ? SplitAxis.Columns : SplitAxis.Rows;
+            if (PaneHasRoom?.Invoke(target, targetPane, axis) == false)
+            {
+                Flash(L.T("Panel terlalu kecil untuk dibagi lagi (minimal {} px per panel)", (int)TermWorkspace.MinPane));
+                return;
+            }
+            if (fromPane != null) from!.Remove(fromPane);
+            var fresh = target.Split(targetPane, axis, zone is DockZone.Right or DockZone.Bottom, sessionId);
+            target.FocusedPaneId = fresh.Id;
+        }
+        target.MaximizedPaneId = null;
+        if (from != null && from != target && from.SessionIds.Count() < 2) from.Broadcast = false;
+        Show(target);
         Raise("sessions");
+        SessionById(sessionId)?.Focus();
     }
 
-    public void Unsplit() { SplitIds.Clear(); Broadcast = false; Raise("sessions"); }
+    /// <summary>Seret tab ke terminal tab biasa yang tampil: tab itu dijadikan workspace lalu sesi ditempel di sana.</summary>
+    public void DockIntoTab(TerminalSession host, Guid sessionId, DockZone zone)
+    {
+        if (host.Id == sessionId || WorkspaceOf(host.Id) != null) return;
+        if (ActiveSessionId != host.Id) ActiveSessionId = host.Id;
+        if (WrapActive() is not { } w) return;
+        Dock(sessionId, w, w.Focused, zone == DockZone.Center ? DockZone.Right : zone);
+    }
 
+    /// <summary>Keluarkan panel dari workspace menjadi tab biasa (koneksi tetap hidup).</summary>
+    public void DetachPane(TermWorkspace w, WsPane p)
+    {
+        if (p.SessionId is not { } id || SessionById(id) is not { } s) return;
+        w.Remove(p);
+        if (w.SessionIds.Count() < 2) w.Broadcast = false;
+        // Tab baru tampil paling kanan di antara tab sesi
+        Sessions.Remove(s);
+        Sessions.Add(s);
+        ActiveSessionId = s.Id;
+        Raise("sessions");
+        s.Focus();
+    }
+
+    /// <summary>Alt+panah: pindah fokus ke panel tetangga. false = tidak ada workspace/panel ke arah itu.</summary>
+    public bool MoveFocus(string dir)
+    {
+        if (ActiveWorkspace is not { } w || w.Neighbour(w.Focused, dir) is not { } next) return false;
+        if (w.MaximizedPaneId != null) w.MaximizedPaneId = next.Id;
+        FocusWorkspacePane(w, next);
+        return true;
+    }
+
+    public void ToggleMaximizeActive()
+    {
+        if (ActiveWorkspace is { } w && w.Panes().Count > 1) ToggleMaximize(w, w.Focused);
+    }
+
+    /// <summary>Ctrl+Shift+B: broadcast ke semua panel di workspace aktif, atau matikan.</summary>
     public void ToggleBroadcast()
     {
-        if (!SplitVisible) return;
-        Broadcast = !Broadcast;
-        Raise("sessions");
+        if (ActiveWorkspace is not { } w || w.SessionIds.Count() < 2) return;
+        SetBroadcast(w, !w.Broadcast, true);
     }
 
-    /// <summary>Panel yang diklik jadi tab aktif.</summary>
-    public void FocusPane(Guid id)
+    /// <summary>Nyalakan / matikan broadcast. all = semua panel; tanpa itu hanya panel terpilih
+    /// (bila belum ada yang dipilih, panel yang fokus dipilih).</summary>
+    public void SetBroadcast(TermWorkspace w, bool on, bool all)
     {
-        if (!SplitVisible || !SplitIds.Contains(id) || ActiveSessionId == id) return;
-        ActiveSessionId = id;
+        w.Broadcast = on;
+        w.BroadcastAll = all;
+        if (on && !all)
+        {
+            w.BroadcastPanes.RemoveWhere(id => w.Pane(id) is not { SessionId: not null });
+            if (w.BroadcastPanes.Count == 0 && w.Focused.SessionId != null) w.BroadcastPanes.Add(w.Focused.Id);
+        }
         Raise("sessions");
     }
 
-    /// <summary>Teruskan ketikan dari satu panel ke panel split lain (saat broadcast menyala).</summary>
+    /// <summary>Tombol broadcast di header panel: ikutkan / keluarkan panel ini.</summary>
+    public void TogglePaneBroadcast(TermWorkspace w, WsPane p)
+    {
+        if (p.SessionId == null) return;
+        if (!w.Broadcast)
+        {
+            w.Broadcast = true;
+            w.BroadcastAll = false;
+            w.BroadcastPanes.Clear();
+            w.BroadcastPanes.Add(p.Id);
+            Flash(L.T("Broadcast panel terpilih: klik tombol broadcast di header panel lain untuk mengikutkannya"));
+        }
+        else if (w.BroadcastAll)
+        {
+            // Dari "semua panel": keluarkan panel ini saja
+            w.BroadcastAll = false;
+            w.BroadcastPanes.Clear();
+            foreach (var x in w.Panes()) if (x != p && x.SessionId != null) w.BroadcastPanes.Add(x.Id);
+        }
+        else if (!w.BroadcastPanes.Remove(p.Id)) w.BroadcastPanes.Add(p.Id);
+        if (!w.BroadcastAll && w.BroadcastPanes.Count == 0) w.Broadcast = false;
+        Raise("sessions");
+    }
+
+    /// <summary>Panel yang ikut broadcast (dan ada panel lain penerima) menahan Enter untuk diperiksa.</summary>
+    private void SyncBroadcastGuard()
+    {
+        foreach (var s in Sessions)
+        {
+            var w = WorkspaceOf(s.Id);
+            var on = w != null && w.PaneOf(s.Id) is { } p && w.InBroadcast(p) && w.BroadcastSessions.Count > 1;
+            s.SetGuard(on);
+        }
+    }
+
+    /// <summary>Perintah yang berbahaya bila terkirim ke server yang salah.</summary>
+    private static readonly System.Text.RegularExpressions.Regex RiskyCommand = new(
+        @"\brm\s+(?:\S+\s+)*?(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--(?:recursive|force))\b|\b(?:shutdown|reboot|poweroff|halt)\b|\bmkfs(?:\.\w+)?\b|\bdd\s+(?:\S+\s+)*?if=|\binit\s+[06]\b|:\(\)\s*\{",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    public static bool IsRiskyCommand(string line) => RiskyCommand.IsMatch(line);
+    private bool _riskyAsking;
+
+    /// <summary>
+    /// Enter di panel broadcast (ditahan halaman terminal). <paramref name="line"/> = baris yang tampil di layar saat itu.
+    /// Perintah berisiko → konfirmasi dulu; batal = tidak ada yang terkirim (baris tetap bisa diubah).
+    /// </summary>
+    public async Task GuardedEnter(TerminalSession source, string line, string data)
+    {
+        var w = WorkspaceOf(source.Id);
+        var targets = w == null ? [] : w.BroadcastSessions.Select(SessionById).OfType<TerminalSession>()
+            .Where(s => s.State != TerminalSession.Status.Disconnected).ToList();
+        if (targets.Count > 1 && IsRiskyCommand(line + "\n" + data))
+        {
+            if (_riskyAsking) return;
+            _riskyAsking = true;
+            var cmd = (line.Trim() + " " + data.Replace("\r", " ").Replace("\n", " ").Trim()).Trim();
+            if (cmd.Length > 300) cmd = cmd[..300] + "…";
+            var names = string.Join(", ", targets.Select(t => t.Title));
+            bool ok;
+            try
+            {
+                ok = await Ui.Confirm(L.T("Kirim perintah berisiko ke {} server?", targets.Count),
+                    L.T("Broadcast aktif. Perintah ini akan dijalankan di SEMUA panel yang ikut broadcast:\n\n{}\n\nServer: {}", cmd, names),
+                    L.T("Kirim ke {} server", targets.Count));
+            }
+            catch { ok = false; }
+            finally { _riskyAsking = false; }
+            if (!ok)
+            {
+                Flash(L.T("Perintah tidak dikirim — ubah baris atau matikan broadcast dulu"));
+                source.Focus();
+                return;
+            }
+        }
+        source.SendHeld(data);
+        BroadcastInput(source, data);
+        source.Focus();
+    }
+
+    // MARK: Workspace tersimpan
+
+    public List<SavedWorkspace> SavedWorkspaces => WorkspaceStore.Load();
+
+    /// <summary>Simpan tata letak & host tiap panel (tanpa password / isi terminal). Workspace yang dibuka dari simpanan
+    /// menimpa simpanannya.</summary>
+    public void SaveWorkspace(TermWorkspace w)
+    {
+        SavedNode Dto(WsNode n) => n switch
+        {
+            WsSplit sp => new SavedNode { Split = sp.Axis == SplitAxis.Columns ? "columns" : "rows", Ratio = Math.Round(sp.Ratio, 4), A = Dto(sp.A), B = Dto(sp.B) },
+            WsPane p when p.SessionId is { } id && SessionById(id) is { } s =>
+                s.Local is { } l ? new SavedNode { Shell = l.Id } : new SavedNode { Host = s.Host.Id },
+            _ => new SavedNode(),
+        };
+        var list = WorkspaceStore.Load();
+        var saved = list.FirstOrDefault(x => x.Id == w.SavedId);
+        if (saved == null)
+        {
+            saved = new SavedWorkspace { Id = Guid.NewGuid().ToString("N") };
+            list.Add(saved);
+        }
+        saved.Name = w.Name;
+        saved.SavedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        saved.Root = Dto(w.Root);
+        WorkspaceStore.Store(list);
+        w.SavedId = saved.Id;
+        Flash(L.T("Workspace “{}” disimpan", w.Name));
+        Raise("session");
+    }
+
+    public void DeleteSavedWorkspace(string id)
+    {
+        var list = WorkspaceStore.Load();
+        list.RemoveAll(x => x.Id == id);
+        WorkspaceStore.Store(list);
+        foreach (var w in Workspaces.Where(w => w.SavedId == id)) w.SavedId = null;
+        Raise("session");
+    }
+
+    /// <summary>Buka workspace tersimpan. connect=false: hanya tata letak (panel kosong dengan pemilih host).
+    /// Bila sudah terbuka, workspace itu yang ditampilkan.</summary>
+    public void OpenSavedWorkspace(SavedWorkspace sw, bool connect)
+    {
+        if (Workspaces.FirstOrDefault(w => w.SavedId == sw.Id) is { } open) { ActivateWorkspace(open); return; }
+        var missing = 0;
+        WsNode Build(SavedNode? n)
+        {
+            if (n?.Split is { } axis && n.A != null && n.B != null)
+            {
+                var sp = new WsSplit(axis == "rows" ? SplitAxis.Rows : SplitAxis.Columns, Build(n.A), Build(n.B), Math.Clamp(n.Ratio, 0.05, 0.95));
+                sp.A.Parent = sp; sp.B.Parent = sp;
+                return sp;
+            }
+            var pane = new WsPane();
+            if (!connect || n == null) return pane;
+            if (n.Host != null)
+            {
+                if (HostById(n.Host) is { } h) pane.SessionId = NewSession(h).Id;
+                else missing++;
+            }
+            else if (n.Shell != null)
+            {
+                if (LocalShell.Available.FirstOrDefault(x => x.Id == n.Shell) is { } sh) pane.SessionId = NewSession(sh.AsHost(), sh).Id;
+                else missing++;
+            }
+            return pane;
+        }
+        var w = new TermWorkspace(sw.Name, Build(sw.Root)) { SavedId = sw.Id };
+        Workspaces.Add(w);
+        Show(w);
+        Raise("sessions");
+        if (missing > 0) Flash(L.T("{} host di workspace ini sudah tidak ada — panelnya dibiarkan kosong", missing));
+    }
+
     /// <summary>Balasan otomatis terminal (laporan posisi kursor, atribut perangkat, warna OSC, fokus) — bukan ketikan, jadi tidak di-broadcast.</summary>
     private static readonly System.Text.RegularExpressions.Regex TerminalReply = new(
         @"^(\x1b\[\??[0-9;]*[Rcn]|\x1b\[[>=?][0-9;]*c|\x1b\][0-9]+;[^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[IO]|\x1b\[\??[0-9;]*\$y|\x1bP[^\x1b]*\x1b\\)+$");
     public static bool IsTerminalReply(string data) => data.Length >= 3 && data[0] == '\x1b' && TerminalReply.IsMatch(data);
 
+    /// <summary>Teruskan ketikan dari satu panel ke panel lain di workspace-nya (saat broadcast menyala).</summary>
     public void BroadcastInput(TerminalSession source, string data)
     {
-        if (!Broadcast || !SplitVisible || !SplitIds.Contains(source.Id) || IsTerminalReply(data)) return;
-        foreach (var s in Sessions)
-            if (s != source && SplitIds.Contains(s.Id) && s.State != TerminalSession.Status.Disconnected) s.WriteInput(data);
+        if (IsTerminalReply(data) || WorkspaceOf(source.Id) is not { Broadcast: true } w) return;
+        // Hanya panel yang ikut broadcast yang mengirim, dan hanya ke panel lain yang ikut
+        if (w.PaneOf(source.Id) is not { } from || !w.InBroadcast(from)) return;
+        foreach (var id in w.BroadcastSessions)
+            if (id != source.Id && SessionById(id) is { State: not TerminalSession.Status.Disconnected } s) s.WriteInput(data);
     }
 
     public void HandleTerminalShortcut(string k)
     {
         switch (k)
         {
-            case "split": SplitDuplicate(); break;
+            case "split": SplitActive(SplitAxis.Columns); break;
+            case "splitDown": SplitActive(SplitAxis.Rows); break;
+            case "maximize": ToggleMaximizeActive(); break;
+            case "paneLeft": case "paneRight": case "paneUp": case "paneDown":
+                // Tidak ada panel ke arah itu: teruskan Alt+panah ke shell seperti biasa
+                if (!MoveFocus(k[4..]))
+                    ActiveSession?.WriteInput(k switch { "paneLeft" => "\x1b[1;3D", "paneRight" => "\x1b[1;3C", "paneUp" => "\x1b[1;3A", _ => "\x1b[1;3B" });
+                break;
             case "broadcast": ToggleBroadcast(); break;
             case "nextTab": CycleTab(1); break;
             case "prevTab": CycleTab(-1); break;
