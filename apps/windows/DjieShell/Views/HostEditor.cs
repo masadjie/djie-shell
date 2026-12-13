@@ -225,7 +225,53 @@ internal sealed class HostEditor : Grid
                     Ui.Secondary(L.T("Memakai SSH agent Windows (OpenSSH Authentication Agent / Pageant)."), 12, true).With(t => t.MaxWidth = 300));
                 break;
         }
-        _sshCard.Child = Ui.Col(14, EditorCard(null, portRow), EditorCard("Credentials", FieldRow(G.Person, user), auth, detail));
+        var identity = M.CredentialById(_h.CredentialId);
+        var creds = identity == null
+            ? EditorCard("Credentials", IdentityPicker(), FieldRow(G.Person, user), auth, detail)
+            : EditorCard("Credentials", IdentityPicker(),
+                Ui.Row(8, Ui.Icon(G.Person, 13, Theme.Text2), Ui.Text(identity.Summary(), 12, fg: Theme.Text2, mono: true)),
+                Ui.Secondary(L.T("Username dan password atau key diambil dari identitas ini. Ubah di Keychain, semua host yang memakainya ikut."), 11.5, true));
+        _sshCard.Child = Ui.Col(14, EditorCard(null, portRow), creds);
+    }
+
+    /// <summary>Pilih identitas tersimpan, isi manual, atau buat identitas baru dari isian host ini.</summary>
+    private UIElement IdentityPicker()
+    {
+        var selected = M.CredentialById(_h.CredentialId);
+        var content = Ui.Columns("Auto,*,Auto", 10, Ui.Icon(G.Person, 14, Theme.AccentBrush),
+            Ui.Col(1, Ui.Text(selected?.Title() ?? L.T("Isi manual"), 13, FontWeights.Medium),
+                Ui.Text(selected == null ? L.T("Pilih identitas tersimpan atau isi username di bawah") : L.T("Identitas"), 10.5, fg: Theme.Text2)),
+            Ui.Icon(G.ChevronDown, 10, Theme.Text2));
+        var b = new Button
+        {
+            Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(12, 9, 12, 9), CornerRadius = new CornerRadius(10), Background = Theme.Field, BorderBrush = Theme.Ink(0.1)
+        };
+        var f = new MenuFlyout();
+        var manual = new ToggleMenuFlyoutItem { Text = L.T("Isi manual"), IsChecked = selected == null };
+        manual.Click += (_, _) => { _h = _h with { CredentialId = null }; RenderSsh(); };
+        f.Items.Add(manual);
+        if (M.Credentials.Length > 0) f.Items.Add(new MenuFlyoutSeparator());
+        foreach (var c in M.Credentials)
+        {
+            var item = new ToggleMenuFlyoutItem { Text = $"{c.Title()} · {c.Summary()}", IsChecked = _h.CredentialId == c.Id };
+            item.Click += (_, _) => { _h = _h.Use(c); RenderSsh(); };
+            f.Items.Add(item);
+        }
+        f.Items.Add(new MenuFlyoutSeparator());
+        var create = new MenuFlyoutItem { Text = L.T("Identitas baru…"), Icon = new FontIcon { Glyph = G.Add } };
+        create.Click += async (_, _) =>
+        {
+            // Diisi dari yang sudah diketik di host ini
+            var draft = CredentialExt.Blank() with
+            {
+                Username = string.IsNullOrEmpty(_h.Username) ? "root" : _h.Username, Auth = _h.Auth, Password = _h.Password, KeyId = _h.KeyId
+            };
+            if (await KeychainPage.IdentityDialog(draft) is { } saved) { _h = _h.Use(saved); RenderSsh(); }
+        };
+        f.Items.Add(create);
+        b.Flyout = f;
+        return b;
     }
 
     private UIElement KeyPicker()

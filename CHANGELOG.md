@@ -8,6 +8,9 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
+### Baru
+- **Identitas login yang bisa dipakai banyak host** (seperti Identity di Termius): simpan label, username, dan password atau SSH key sekali di **Keychain → Identitas**, lalu pilih di bagian Credentials saat menambah atau mengedit host. Ganti password di identitas, semua host yang memakainya ikut berubah, juga di perangkat lain yang tersinkron. Identitas baru bisa dibuat langsung dari editor host dan terisi dari yang sudah diketik. Menghapus identitas tidak memutus host: host tetap login dengan username dan kredensial terakhirnya. Ide dari [@arifjsn](https://github.com/arifjsn) ([#15](https://github.com/masadjie/djie-shell/issues/15)) (core, macOS, Windows & Linux)
+
 ## [0.5.7] — 2026-12-09
 
 ### Baru

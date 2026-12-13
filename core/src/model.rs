@@ -59,6 +59,10 @@ pub struct Host {
     pub charset: String,
     #[serde(default)]
     pub terminal_theme: Option<String>,
+    /// Identitas (username + password / key) yang dipakai host ini. Kalau diisi, core menyalin
+    /// username, auth, password, dan key dari identitas itu ke host setiap kali identitasnya berubah.
+    #[serde(default)]
+    pub credential_id: Option<String>,
 
     /// Epoch milidetik.
     pub updated_at: i64,
@@ -86,6 +90,23 @@ pub struct HostProxy {
 
 fn default_charset() -> String {
     "UTF-8".into()
+}
+
+/// Identitas login yang bisa dipakai banyak host (seperti "Identity" di Termius).
+/// Disimpan di vault terenkripsi bersama password dan pilihan key-nya.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Credential {
+    /// Kosongkan saat membuat identitas baru; core yang mengisi.
+    pub id: String,
+    pub label: String,
+    pub username: String,
+    pub auth: AuthMethod,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    pub updated_at: i64,
+    pub deleted: bool,
 }
 
 /// SSH key di Keychain. Private key & passphrase hanya ada di dalam vault terenkripsi.
@@ -198,6 +219,8 @@ pub struct VaultData {
     #[serde(default)]
     pub keys: Vec<SshKey>,
     #[serde(default)]
+    pub credentials: Vec<Credential>,
+    #[serde(default)]
     pub snippets: Vec<Snippet>,
     #[serde(default)]
     pub forwards: Vec<PortForward>,
@@ -248,4 +271,4 @@ macro_rules! impl_record {
         }
     )*};
 }
-impl_record!(Host, SshKey, Snippet, PortForward, SessionLog, DbConnection);
+impl_record!(Host, SshKey, Credential, Snippet, PortForward, SessionLog, DbConnection);

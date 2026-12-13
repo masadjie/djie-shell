@@ -8,6 +8,9 @@ Indonesian version: [CHANGELOG.md](CHANGELOG.md) · Latest download: [Releases](
 
 ## [Unreleased]
 
+### New
+- **Login identities shared by many hosts** (like Identities in Termius): save a label, username, and password or SSH key once under **Keychain → Identities**, then pick it under Credentials when adding or editing a host. Change the password in the identity and every host that uses it follows, on other synced devices too. A new identity can be created straight from the host editor, prefilled with what you already typed. Deleting an identity does not break its hosts: they keep logging in with their last username and credentials. Idea by [@arifjsn](https://github.com/arifjsn) ([#15](https://github.com/masadjie/djie-shell/issues/15)) (core, macOS, Windows & Linux)
+
 ## [0.5.7] — 2026-12-09
 
 ### New

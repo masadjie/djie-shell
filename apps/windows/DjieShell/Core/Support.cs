@@ -286,13 +286,32 @@ internal static class CredentialStore
     public static void Delete(string target) => CredDeleteW(target, Generic, 0);
 }
 
+internal static class CredentialExt
+{
+    public static Credential Blank() => new(Id: "", Label: "", Username: "root", Auth: AuthMethod.Password, Password: null, KeyId: null, UpdatedAt: 0, Deleted: false);
+
+    public static string Title(this Credential c) => string.IsNullOrEmpty(c.Label) ? c.Username : c.Label;
+
+    /// <summary>Ringkas untuk daftar, mis. "root · Password".</summary>
+    public static string Summary(this Credential c) => c.Username + " · " + c.Auth switch
+    {
+        AuthMethod.Password => c.Password == null ? L.T("Password saat connect") : "Password",
+        AuthMethod.Key => "SSH Key",
+        _ => "Agent",
+    };
+}
+
 internal static class HostExt
 {
     public static Host Blank() => new(
         Id: "", Hostname: "", Label: "", Group: null, Tags: [], Color: Theme.HostColors[0],
         Port: 22, Username: "root", Auth: AuthMethod.Password, Password: null, KeyId: null,
         AgentForwarding: false, StartupSnippet: null, JumpHostId: null, Proxy: null, Env: [],
-        Charset: "UTF-8", TerminalTheme: null, UpdatedAt: 0, Deleted: false);
+        Charset: "UTF-8", TerminalTheme: null, CredentialId: null, UpdatedAt: 0, Deleted: false);
+
+    /// <summary>Salin username & kredensial dari identitas (core juga melakukannya saat disimpan).</summary>
+    public static Host Use(this Host h, Credential c) =>
+        h with { CredentialId = c.Id, Username = c.Username, Auth = c.Auth, Password = c.Password, KeyId = c.KeyId };
 
     /// <summary>Host dari tim yang diikuti — hanya admin tim yang bisa mengubah.</summary>
     public static bool IsTeam(this Host h) => h.Id.StartsWith("team:");

@@ -662,7 +662,7 @@ extension Host: Identifiable {
         Host(id: "", hostname: "", label: "", group: nil, tags: [], color: Theme.hostColors[0],
              port: 22, username: "root", auth: .password, password: nil, keyId: nil,
              agentForwarding: false, startupSnippet: nil, jumpHostId: nil, proxy: nil, env: [],
-             charset: "UTF-8", terminalTheme: nil, updatedAt: 0, deleted: false)
+             charset: "UTF-8", terminalTheme: nil, credentialId: nil, updatedAt: 0, deleted: false)
     }
 
     var title: String { label.isEmpty ? hostname : label }

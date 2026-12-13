@@ -35,7 +35,7 @@ pub use docker::{ComposeProject, DockerClient, DockerContainer, DockerDetail, Do
 pub use db::{DbFilter, DbSession, DbTable, QueryResult};
 pub use sql_target::{CatalogHit, SqlTargetAction, SqlTargetAdvice};
 pub use import::{import_detect, import_parse, ImportFormat, ImportReport, ImportScan, ImportedHost};
-pub use model::{AuthMethod, DbConnection, DbEngine, EnvVar, ForwardKind, Host, HostProxy, PortForward, ProxyKind, SessionLog, Snippet, SshKey, SyncOutcome};
+pub use model::{AuthMethod, Credential, DbConnection, DbEngine, EnvVar, ForwardKind, Host, HostProxy, PortForward, ProxyKind, SessionLog, Snippet, SshKey, SyncOutcome};
 pub use proxy::proxy_stdio;
 pub use remote_run::{run_remote, RemoteRun};
 pub use server_info::{DiskInfo, ServerInfo, ServerMonitor, ServerSample};

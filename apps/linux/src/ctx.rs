@@ -172,6 +172,11 @@ impl App {
         self.vault().map(|v| v.keys()).unwrap_or_default()
     }
 
+    /// Identitas login (username + password / key) yang bisa dipakai banyak host.
+    pub fn credentials(&self) -> Vec<djie_core::Credential> {
+        self.vault().map(|v| v.credentials()).unwrap_or_default()
+    }
+
     pub fn snippets(&self) -> Vec<Snippet> {
         self.vault().map(|v| v.snippets()).unwrap_or_default()
     }
@@ -225,6 +230,34 @@ pub fn host_address(h: &Host, hidden: bool) -> String {
     if h.username.is_empty() { format!("{host}{port}") } else { format!("{}@{host}{port}", h.username) }
 }
 
+pub fn blank_credential() -> djie_core::Credential {
+    djie_core::Credential {
+        id: String::new(),
+        label: String::new(),
+        username: "root".into(),
+        auth: djie_core::AuthMethod::Password,
+        password: None,
+        key_id: None,
+        updated_at: 0,
+        deleted: false,
+    }
+}
+
+pub fn credential_title(c: &djie_core::Credential) -> String {
+    if c.label.is_empty() { c.username.clone() } else { c.label.clone() }
+}
+
+/// Ringkas untuk daftar, mis. "root · Password".
+pub fn credential_summary(c: &djie_core::Credential) -> String {
+    let how = match c.auth {
+        djie_core::AuthMethod::Password if c.password.is_none() => tr!("Password saat connect"),
+        djie_core::AuthMethod::Password => "Password".to_string(),
+        djie_core::AuthMethod::Key => "SSH Key".to_string(),
+        djie_core::AuthMethod::Agent => "Agent".to_string(),
+    };
+    format!("{} · {how}", c.username)
+}
+
 pub fn blank_host() -> Host {
     Host {
         id: String::new(),
@@ -245,6 +278,7 @@ pub fn blank_host() -> Host {
         env: vec![],
         charset: "UTF-8".into(),
         terminal_theme: None,
+        credential_id: None,
         updated_at: 0,
         deleted: false,
     }

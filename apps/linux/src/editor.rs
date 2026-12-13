@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use djie_core::{AuthMethod, EnvVar, Host, HostProxy, ProxyKind, SshKey};
+use djie_core::{AuthMethod, Credential, EnvVar, Host, HostProxy, ProxyKind, SshKey};
 use gtk::glib;
 
 use crate::ctx::{self, Ctx};
@@ -143,6 +143,31 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
     fill_keys(h.key_id.clone());
     let agent_hint = adw::ActionRow::builder().subtitle(tr!("Memakai SSH agent sistem (mis. ssh-agent, GNOME Keyring, 1Password).")).build();
     agent_hint.add_css_class("dim-label");
+    // Identitas tersimpan: kalau dipilih, username & kredensial diambil dari sana
+    let creds: Rc<RefCell<Vec<Credential>>> = Rc::new(RefCell::new(ctx.credentials()));
+    let identity = adw::ComboRow::builder().title(tr!("Identitas")).build();
+    let new_ident = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text(tr!("Identitas baru…")).valign(gtk::Align::Center).build();
+    new_ident.add_css_class("flat");
+    identity.add_suffix(&new_ident);
+    let ident_info = adw::ActionRow::builder()
+        .subtitle(tr!("Username dan password atau key diambil dari identitas ini. Ubah di Keychain, semua host yang memakainya ikut."))
+        .build();
+    ident_info.set_subtitle_lines(3);
+    let fill_creds = {
+        let (creds, identity) = (creds.clone(), identity.clone());
+        move |select: Option<String>| {
+            let list = creds.borrow();
+            let mut names = vec![tr!("Isi manual")];
+            names.extend(list.iter().map(|c| format!("{} · {}", ctx::credential_title(c), ctx::credential_summary(c))));
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            identity.set_model(Some(&gtk::StringList::new(&refs)));
+            let idx = select.and_then(|id| list.iter().position(|c| c.id == id)).map(|i| i as u32 + 1).unwrap_or(0);
+            identity.set_selected(idx);
+        }
+    };
+    fill_creds(h.credential_id.clone());
+    g_cred.add(&identity);
+    g_cred.add(&ident_info);
     g_cred.add(&username);
     g_cred.add(&auth);
     g_cred.add(&pass);
@@ -162,9 +187,57 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
             agent_hint.set_visible(s == 2);
         }
     };
-    sync_auth();
+    let sync_ident = {
+        let (identity, creds, ident_info, username, auth, pass, pass_hint, key_row, key_empty, agent_hint, sync_auth) = (
+            identity.clone(), creds.clone(), ident_info.clone(), username.clone(), auth.clone(), pass.clone(), pass_hint.clone(),
+            key_row.clone(), key_empty.clone(), agent_hint.clone(), sync_auth.clone(),
+        );
+        move || {
+            let chosen = identity.selected().checked_sub(1).and_then(|i| creds.borrow().get(i as usize).cloned());
+            ident_info.set_visible(chosen.is_some());
+            if let Some(c) = &chosen {
+                ident_info.set_title(&glib::markup_escape_text(&ctx::credential_summary(c)));
+            }
+            username.set_visible(chosen.is_none());
+            auth.set_visible(chosen.is_none());
+            if chosen.is_none() {
+                sync_auth();
+            } else {
+                for w in [pass.upcast_ref::<gtk::Widget>(), pass_hint.upcast_ref(), key_row.upcast_ref(), key_empty.upcast_ref(), agent_hint.upcast_ref()] {
+                    w.set_visible(false);
+                }
+            }
+        }
+    };
+    sync_ident();
+    let s = sync_ident.clone();
+    identity.connect_selected_notify(move |_| s());
     let s = sync_auth.clone();
     auth.connect_selected_notify(move |_| s());
+    {
+        // Identitas baru diisi dari yang sudah diketik di host ini
+        let (c, username, auth, pass, keys, key_row, creds, fill_creds) =
+            (ctx.clone(), username.clone(), auth.clone(), pass.clone(), keys.clone(), key_row.clone(), creds.clone(), fill_creds.clone());
+        new_ident.connect_clicked(move |_| {
+            let mut draft = ctx::blank_credential();
+            let user = username.text().trim().to_string();
+            if !user.is_empty() {
+                draft.username = user;
+            }
+            draft.auth = match auth.selected() {
+                1 => AuthMethod::Key,
+                2 => AuthMethod::Agent,
+                _ => AuthMethod::Password,
+            };
+            draft.password = Some(pass.text().to_string()).filter(|p| !p.is_empty());
+            draft.key_id = keys.borrow().get(key_row.selected() as usize).map(|k| k.id.clone());
+            let (c2, creds, fill_creds) = (c.clone(), creds.clone(), fill_creds.clone());
+            crate::keychain::identity_dialog(&c, draft, move |saved| {
+                *creds.borrow_mut() = c2.credentials();
+                fill_creds(Some(saved.id));
+            });
+        });
+    }
     page.add(&g_cred);
 
     // ---- Lanjutan ----
@@ -263,6 +336,7 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
         let base = h.clone();
         let (hostname, label, group, tags, port, username, auth, pass, keys, key_row) =
             (hostname.clone(), label.clone(), group.clone(), tags.clone(), port.clone(), username.clone(), auth.clone(), pass.clone(), keys.clone(), key_row.clone());
+        let (identity, creds) = (identity.clone(), creds.clone());
         let (fwd, startup, jump, others, charset, term_theme, env) =
             (fwd.clone(), startup.clone(), jump.clone(), others.clone(), charset.clone(), term_theme.clone(), env.clone());
         let (proxy_kind, proxy_host, proxy_port, proxy_user, proxy_pass) =
@@ -279,18 +353,29 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
             h.tags = tags.text().split(',').filter_map(opt).collect();
             h.color = color.borrow().clone();
             h.port = port.value() as u16;
-            h.username = username.text().trim().to_string();
-            h.auth = match auth.selected() {
-                1 => AuthMethod::Key,
-                2 => AuthMethod::Agent,
-                _ => AuthMethod::Password,
-            };
-            h.password = if h.auth == AuthMethod::Password { opt(&pass.text()) } else { None };
-            h.key_id = None;
-            if h.auth == AuthMethod::Key {
-                let list = keys.borrow();
-                let k = list.get(key_row.selected() as usize).ok_or_else(|| tr!("Pilih SSH key (atau buat di Keychain)"))?;
-                h.key_id = Some(k.id.clone());
+            let chosen = identity.selected().checked_sub(1).and_then(|i| creds.borrow().get(i as usize).cloned());
+            if let Some(c) = chosen {
+                // Core juga menyalin isi identitas saat host disimpan
+                h.credential_id = Some(c.id);
+                h.username = c.username;
+                h.auth = c.auth;
+                h.password = c.password;
+                h.key_id = c.key_id;
+            } else {
+                h.credential_id = None;
+                h.username = username.text().trim().to_string();
+                h.auth = match auth.selected() {
+                    1 => AuthMethod::Key,
+                    2 => AuthMethod::Agent,
+                    _ => AuthMethod::Password,
+                };
+                h.password = if h.auth == AuthMethod::Password { opt(&pass.text()) } else { None };
+                h.key_id = None;
+                if h.auth == AuthMethod::Key {
+                    let list = keys.borrow();
+                    let k = list.get(key_row.selected() as usize).ok_or_else(|| tr!("Pilih SSH key (atau buat di Keychain)"))?;
+                    h.key_id = Some(k.id.clone());
+                }
             }
             h.agent_forwarding = fwd.is_active();
             h.startup_snippet = opt(&startup.text());

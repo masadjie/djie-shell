@@ -13,6 +13,8 @@ struct HostEditor: View {
     /// Layar buat/impor SSH key di dalam editor; isi form host tetap tersimpan di `h`.
     @State private var creatingKey = false
     @State private var confirmingDelete = false
+    /// Lembar "Identitas baru" dari menu identitas.
+    @State private var newIdentity = false
     @FocusState private var addressFocused: Bool
 
     init(original: Host) {
@@ -194,6 +196,74 @@ struct HostEditor: View {
             Divider().padding(.vertical, 4)
             Text(L("Credentials")).font(.system(size: 14, weight: .semibold))
 
+            identityMenu
+
+            if let c = model.credential(id: h.credentialId) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(c.summary, systemImage: "person.fill").font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                    Text(L("Username dan password atau key diambil dari identitas ini. Ubah di Keychain, semua host yang memakainya ikut."))
+                        .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                }
+                .transition(.opacity)
+            } else {
+                manualCredentials
+            }
+        }
+        .sheet(isPresented: $newIdentity) {
+            IdentitySheet(original: newIdentityDraft) { saved in
+                withAnimation(.djie) { h.use(saved) }
+            }
+        }
+    }
+
+    /// Identitas baru diisi dari yang sudah diketik di host ini.
+    private var newIdentityDraft: Credential {
+        var c = Credential.blank()
+        c.username = h.username.isEmpty ? "root" : h.username
+        c.auth = h.auth
+        c.password = h.password
+        c.keyId = h.keyId
+        return c
+    }
+
+    private var identityMenu: some View {
+        let selected = model.credential(id: h.credentialId)
+        return Menu {
+            Button {
+                withAnimation(.djie) { h.credentialId = nil }
+            } label: {
+                Label(L("Isi manual"), systemImage: selected == nil ? "checkmark" : "pencil")
+            }
+            if !model.credentials.isEmpty { Divider() }
+            ForEach(model.credentials) { c in
+                Button {
+                    withAnimation(.djie) { h.use(c) }
+                } label: {
+                    Label("\(c.title) · \(c.summary)", systemImage: h.credentialId == c.id ? "checkmark" : "person.text.rectangle")
+                }
+            }
+            Divider()
+            Button(L("Identitas baru…")) { newIdentity = true }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "person.text.rectangle").foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(selected?.title ?? L("Isi manual")).font(.system(size: 13, weight: .medium))
+                    Text(selected == nil ? L("Pilih identitas tersimpan atau isi username di bawah") : L("Identitas"))
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(Theme.field, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.ink.opacity(0.1)))
+        }
+        .menuStyle(.button).buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var manualCredentials: some View {
             FieldRow(icon: "person.fill") { TextField(L("Username"), text: $h.username).textFieldStyle(.plain) }
 
             Picker("", selection: $h.auth.animation(.djie)) {
@@ -232,7 +302,6 @@ struct HostEditor: View {
                 }
             }
             .transition(.opacity.combined(with: .move(edge: .top)))
-        }
     }
 
     private var passwordBinding: Binding<String> {

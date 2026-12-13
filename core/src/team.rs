@@ -381,6 +381,8 @@ fn payload_for(data: &VaultData, shared: &[String]) -> Payload {
         if h.jump_host_id.as_deref().is_some_and(|j| !ids.contains(j)) {
             h.jump_host_id = None;
         }
+        // Identitas tidak ikut dibagikan; username & kredensialnya sudah tersalin di host.
+        h.credential_id = None;
     }
     let key_ids: HashSet<&str> = hosts.iter().filter_map(|h| h.key_id.as_deref()).collect();
     let keys = data.keys.iter().filter(|k| !k.deleted && key_ids.contains(k.id.as_str())).cloned().collect();
@@ -1100,6 +1102,7 @@ mod tests {
             env: vec![],
             charset: "UTF-8".into(),
             terminal_theme: None,
+            credential_id: None,
             tags: vec![],
             color: "#3fd0b4".into(),
             updated_at: 1,

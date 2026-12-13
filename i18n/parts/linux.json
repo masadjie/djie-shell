@@ -285,5 +285,22 @@
  "Shell lokal": "Local shell",
  "Cari host…": "Search hosts…",
  "Tab baru — pilih host atau terminal lokal (terminal lokal: Ctrl+Shift+T)": "New tab — pick a host or local terminal (local terminal: Ctrl+Shift+T)",
- "Pilih host atau terminal lokal": "Pick a host or local terminal"
+ "Pilih host atau terminal lokal": "Pick a host or local terminal",
+ "Password saat connect": "Password on connect",
+ "Identitas": "Identity",
+ "Identitas baru…": "New identity…",
+ "Username dan password atau key diambil dari identitas ini. Ubah di Keychain, semua host yang memakainya ikut.": "Username and password or key come from this identity. Change it in Keychain and every host that uses it follows.",
+ "Isi manual": "Enter manually",
+ "Identitas baru": "New identity",
+ "Identitas login dan SSH key tersimpan terenkripsi di vault. Pilih di host lewat Credentials.": "Login identities and SSH keys are stored encrypted in the vault. Pick them on a host under Credentials.",
+ "Belum ada identitas": "No identities yet",
+ "Simpan username dan password atau SSH key sekali, lalu pilih di banyak host. Ganti password di satu tempat, semua host ikut.": "Save a username with a password or SSH key once, then pick it on many hosts. Change the password in one place and every host follows.",
+ "Buat identitas": "Create identity",
+ "{} host yang memakai identitas ini tetap bisa login dengan username dan kredensial terakhirnya, tapi tidak lagi ikut berubah.": "{} host(s) using this identity keep logging in with their last username and credentials, but no longer follow changes.",
+ "Hapus identitas “{}”?": "Delete identity “{}”?",
+ "Edit identitas": "Edit identity",
+ "Username dan cara login yang bisa dipilih di banyak host.": "A username and login method you can pick on many hosts.",
+ "Label (mis. Deploy kantor)": "Label (e.g. Office deploy)",
+ "{} host memakai identitas ini dan ikut berubah saat disimpan.": "{} host(s) use this identity and will change when you save.",
+ "Belum ada SSH key. Buat atau impor dulu di halaman Keychain.": "No SSH keys yet. Create or import one on the Keychain page first."
 }

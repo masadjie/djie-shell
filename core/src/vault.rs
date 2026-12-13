@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::crypto::{self, Key, SALT_LEN};
 use crate::import::{self, ImportReport, ImportedHost};
 use crate::keys;
-use crate::model::{AuthMethod, DbConnection, Host, PortForward, Record, SessionLog, Snippet, SshKey, SyncOutcome, VaultData, now_ms};
+use crate::model::{AuthMethod, Credential, DbConnection, Host, PortForward, Record, SessionLog, Snippet, SshKey, SyncOutcome, VaultData, now_ms};
 use crate::CoreError;
 
 /// Vault terbuka (sudah di-unlock). Semua perubahan langsung ditulis ke disk terenkripsi.
@@ -80,6 +80,9 @@ impl Vault {
         let mut data = self.data.lock().unwrap();
         host.updated_at = now_ms();
         host.deleted = false;
+        if let Some(c) = host.credential_id.as_deref().and_then(|id| data.credentials.iter().find(|c| !c.deleted && c.id == id)) {
+            apply_credential(&mut host, c);
+        }
         if host.id.is_empty() {
             host.id = uuid::Uuid::new_v4().to_string();
             data.hosts.push(host.clone());
@@ -141,6 +144,42 @@ impl Vault {
             h.key_id = None;
             h.updated_at = now;
         }
+        for c in data.credentials.iter_mut().filter(|c| c.key_id.as_deref() == Some(id.as_str())) {
+            c.key_id = None;
+            c.updated_at = now;
+        }
+        self.persist(&data)
+    }
+
+    // ---- Identitas ----
+
+    /// Semua identitas aktif, urut berdasarkan label.
+    pub fn credentials(&self) -> Vec<Credential> {
+        let mut list: Vec<Credential> =
+            self.data.lock().unwrap().credentials.iter().filter(|c| !c.deleted).cloned().collect();
+        list.sort_by_key(|c| c.label.to_lowercase());
+        list
+    }
+
+    /// Tambah (id kosong) atau ubah identitas. Host yang memakainya ikut diperbarui.
+    pub fn upsert_credential(&self, credential: Credential) -> Result<Credential, CoreError> {
+        let mut data = self.data.lock().unwrap();
+        let saved = upsert(&mut data.credentials, credential)?;
+        apply_credentials(&mut data);
+        self.persist(&data)?;
+        Ok(saved)
+    }
+
+    /// Hapus identitas. Host yang memakainya tetap bisa login dengan username & kredensial
+    /// yang sudah tersalin, hanya tidak lagi terhubung ke identitas ini.
+    pub fn delete_credential(&self, id: String) -> Result<(), CoreError> {
+        let mut data = self.data.lock().unwrap();
+        remove(&mut data.credentials, &id)?;
+        let now = now_ms();
+        for h in data.hosts.iter_mut().filter(|h| h.credential_id.as_deref() == Some(id.as_str())) {
+            h.credential_id = None;
+            h.updated_at = now;
+        }
         self.persist(&data)
     }
 
@@ -170,6 +209,7 @@ impl Vault {
             protected,
             merge_records(&mut data.hosts, remote.hosts),
             merge_records(&mut data.keys, remote.keys),
+            merge_records(&mut data.credentials, remote.credentials),
             merge_records(&mut data.snippets, remote.snippets),
             merge_records(&mut data.forwards, remote.forwards),
             merge_records(&mut data.logs, remote.logs),
@@ -179,6 +219,10 @@ impl Vault {
         // Setelah tim digabung, supaya kunci admin dikenali dari tim kedua sisi.
         let VaultData { identity, teams, .. } = &mut *data;
         results.push(crate::team::merge_identity(identity, remote.identity, teams));
+        // Identitas yang berubah di perangkat lain: salin ke host yang memakainya.
+        if apply_credentials(&mut *data) {
+            results.push((true, true));
+        }
         let outcome = SyncOutcome {
             local_changed: results.iter().any(|r| r.0),
             remote_outdated: results.iter().any(|r| r.1),
@@ -385,6 +429,7 @@ impl Vault {
                 env: Vec::new(),
                 charset: "UTF-8".into(),
                 terminal_theme: None,
+                credential_id: None,
                 updated_at: now_ms(),
                 deleted: false,
             });
@@ -449,6 +494,33 @@ where
 pub trait HasDeleted { fn is_deleted(&self) -> bool; }
 macro_rules! has_deleted { ($($t:ty),*) => {$( impl HasDeleted for $t { fn is_deleted(&self) -> bool { self.deleted } } )*}; }
 has_deleted!(Snippet, PortForward, SessionLog, DbConnection);
+
+/// Salin username, auth, password, dan key identitas ke host.
+fn apply_credential(h: &mut Host, c: &Credential) {
+    h.username = c.username.clone();
+    h.auth = c.auth;
+    h.password = c.password.clone();
+    h.key_id = c.key_id.clone();
+}
+
+/// Samakan semua host yang memakai identitas dengan isi identitasnya. `true` jika ada host berubah.
+fn apply_credentials(data: &mut VaultData) -> bool {
+    let VaultData { hosts, credentials, .. } = data;
+    let now = now_ms();
+    let mut changed = false;
+    for h in hosts.iter_mut().filter(|h| !h.deleted) {
+        let Some(c) = h.credential_id.as_deref().and_then(|id| credentials.iter().find(|c| !c.deleted && c.id == id)) else {
+            continue;
+        };
+        let before = (h.username.clone(), h.auth, h.password.clone(), h.key_id.clone());
+        apply_credential(h, c);
+        if before != (h.username.clone(), h.auth, h.password.clone(), h.key_id.clone()) {
+            h.updated_at = now;
+            changed = true;
+        }
+    }
+    changed
+}
 
 /// Tambah (id kosong) atau ganti record.
 fn upsert<T: Record>(list: &mut Vec<T>, mut item: T) -> Result<T, CoreError> {
@@ -575,11 +647,75 @@ mod tests {
             env: vec![],
             charset: "UTF-8".into(),
             terminal_theme: None,
+            credential_id: None,
             tags: vec!["production".into()],
             color: "#3fd0b4".into(),
             updated_at: 0,
             deleted: false,
         }
+    }
+
+    fn cred(label: &str, user: &str, pass: &str) -> Credential {
+        Credential {
+            id: String::new(),
+            label: label.into(),
+            username: user.into(),
+            auth: AuthMethod::Password,
+            password: Some(pass.into()),
+            key_id: None,
+            updated_at: 0,
+            deleted: false,
+        }
+    }
+
+    #[test]
+    fn credential_applies_to_hosts() {
+        let path = tmp_path("cred");
+        let v = Vault::create(path.clone(), "rahasia123".into()).unwrap();
+        let c = v.upsert_credential(cred("Deploy", "deploy", "pw-1")).unwrap();
+        assert!(!c.id.is_empty());
+
+        // Host baru dengan identitas: username & password diambil dari identitas
+        let mut h = sample();
+        h.credential_id = Some(c.id.clone());
+        let h = v.upsert_host(h).unwrap();
+        assert_eq!((h.username.as_str(), h.password.as_deref()), ("deploy", Some("pw-1")));
+        let other = v.upsert_host(sample()).unwrap();
+
+        // Identitas diubah: host yang memakainya ikut, host lain tidak
+        v.upsert_credential(Credential { username: "ops".into(), password: Some("pw-2".into()), ..c.clone() }).unwrap();
+        let hosts = v.hosts();
+        let linked = hosts.iter().find(|x| x.id == h.id).unwrap();
+        assert_eq!((linked.username.as_str(), linked.password.as_deref()), ("ops", Some("pw-2")));
+        assert_eq!(hosts.iter().find(|x| x.id == other.id).unwrap().username, "root");
+
+        // Identitas dihapus: host tetap bisa login dengan data terakhir, tautannya dilepas
+        v.delete_credential(c.id.clone()).unwrap();
+        assert!(v.credentials().is_empty());
+        let linked = v.hosts().into_iter().find(|x| x.id == h.id).unwrap();
+        assert_eq!((linked.username.as_str(), linked.credential_id.as_deref()), ("ops", None));
+        fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn credential_change_syncs_to_hosts() {
+        let (pa, pb) = (tmp_path("ca"), tmp_path("cb"));
+        let a = Vault::create(pa.clone(), "rahasia123".into()).unwrap();
+        let c = a.upsert_credential(cred("Deploy", "deploy", "pw-1")).unwrap();
+        let mut h = sample();
+        h.credential_id = Some(c.id.clone());
+        let h = a.upsert_host(h).unwrap();
+        fs::copy(&pa, &pb).unwrap();
+        let b = Vault::unlock(pb.clone(), "rahasia123".into()).unwrap();
+
+        // Perangkat B mengganti password identitas, perangkat A menerima lewat sync
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.upsert_credential(Credential { password: Some("pw-baru".into()), ..c }).unwrap();
+        a.merge_remote(b.encrypted_blob().unwrap()).unwrap();
+        let synced = a.hosts().into_iter().find(|x| x.id == h.id).unwrap();
+        assert_eq!(synced.password.as_deref(), Some("pw-baru"));
+        fs::remove_file(pa).ok();
+        fs::remove_file(pb).ok();
     }
 
     #[test]

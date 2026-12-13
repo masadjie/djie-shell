@@ -80,6 +80,8 @@ final class AppModel {
     var section: Section = .hosts
     var hosts: [Host] = []
     var keys: [SshKey] = []
+    /// Identitas login (username + password / key) yang bisa dipakai banyak host.
+    var credentials: [Credential] = []
     var snippets: [Snippet] = []
     var forwards: [PortForward] = []
     var logs: [SessionLog] = []
@@ -536,7 +538,7 @@ final class AppModel {
         sessions = []
         activeSessionID = nil
         vault = nil
-        hosts = []; keys = []; snippets = []; forwards = []; logs = []; databases = []
+        hosts = []; keys = []; credentials = []; snippets = []; forwards = []; logs = []; databases = []
         dbWorkspace = nil
         dashboard.reset()
         admin.close()
@@ -579,6 +581,7 @@ final class AppModel {
         hosts = vault.hosts() + vault.teamHosts()
         teamKeys = vault.teamKeys()
         keys = vault.keys()
+        credentials = vault.credentials()
         snippets = vault.snippets()
         forwards = vault.forwards()
         logs = vault.logs()
@@ -797,6 +800,28 @@ final class AppModel {
 
     func deleteKey(_ key: SshKey) {
         try? vault?.deleteKey(id: key.id)
+        changed()
+    }
+
+    // MARK: Identitas
+
+    func credential(id: String?) -> Credential? { id.flatMap { id in credentials.first { $0.id == id } } }
+
+    /// Simpan identitas; host yang memakainya ikut diperbarui oleh core.
+    @discardableResult
+    func save(_ credential: Credential) -> Credential? {
+        do {
+            let c = try vault?.upsertCredential(credential: credential)
+            changed()
+            return c
+        } catch {
+            flash(error.djieMessage)
+            return nil
+        }
+    }
+
+    func delete(_ credential: Credential) {
+        try? vault?.deleteCredential(id: credential.id)
         changed()
     }
 
@@ -1226,6 +1251,24 @@ final class AppModel {
     }
 }
 
+extension Credential: Identifiable {
+    static func blank() -> Credential {
+        Credential(id: "", label: "", username: "root", auth: .password, password: nil, keyId: nil, updatedAt: 0, deleted: false)
+    }
+
+    var title: String { label.isEmpty ? username : label }
+
+    /// Ringkas untuk daftar, mis. "root · Password".
+    var summary: String {
+        let how: String = switch auth {
+        case .password: password == nil ? L("Password saat connect") : L("Password")
+        case .key: L("SSH Key")
+        case .agent: L("Agent")
+        }
+        return "\(username) · \(how)"
+    }
+}
+
 extension Host {
     /// Host dari tim yang diikuti (hanya admin tim yang bisa mengubah).
     var isTeam: Bool { id.hasPrefix("team:") }
@@ -1234,10 +1277,19 @@ extension Host {
         Host(id: "", hostname: "", label: "", group: nil, tags: [], color: Theme.hostColors[0],
              port: 22, username: "root", auth: .password, password: nil, keyId: nil,
              agentForwarding: false, startupSnippet: nil, jumpHostId: nil, proxy: nil, env: [],
-             charset: "UTF-8", terminalTheme: nil, updatedAt: 0, deleted: false)
+             charset: "UTF-8", terminalTheme: nil, credentialId: nil, updatedAt: 0, deleted: false)
     }
 
     var title: String { label.isEmpty ? hostname : label }
+
+    /// Salin username & kredensial dari identitas (core juga melakukannya saat disimpan).
+    mutating func use(_ c: Credential) {
+        credentialId = c.id
+        username = c.username
+        auth = c.auth
+        password = c.password
+        keyId = c.keyId
+    }
     var address: String { "\(username)@\(hostname)" + (port == 22 ? "" : ":\(port)") }
 
     /// Alamat yang disamarkan untuk tampilan (privasi saat berbagi layar).

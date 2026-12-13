@@ -58,6 +58,8 @@ internal sealed class AppModel
     public Section Section { get; private set; } = Section.Hosts;
     public Host[] Hosts { get; private set; } = [];
     public SshKey[] Keys { get; private set; } = [];
+    /// <summary>Identitas login (username + password / key) yang bisa dipakai banyak host.</summary>
+    public Credential[] Credentials { get; private set; } = [];
     public Snippet[] Snippets { get; private set; } = [];
     public PortForward[] Forwards { get; private set; } = [];
     public SessionLog[] Logs { get; private set; } = [];
@@ -456,7 +458,7 @@ internal sealed class AppModel
         Sessions.Clear();
         ActiveSessionId = null;
         _vault = null;
-        Hosts = []; Keys = []; Snippets = []; Forwards = []; Logs = []; Databases = [];
+        Hosts = []; Keys = []; Credentials = []; Snippets = []; Forwards = []; Logs = []; Databases = [];
         Teams = []; TeamKeys = []; TeamInvites = []; TeamError = null;
         _teamTimer?.Stop();
         DbWorkspace = null;
@@ -519,6 +521,7 @@ internal sealed class AppModel
         Hosts = [.. _vault.Hosts(), .. _vault.TeamHosts()];
         TeamKeys = _vault.TeamKeys();
         Keys = _vault.Keys();
+        Credentials = _vault.Credentials();
         Snippets = _vault.Snippets();
         Forwards = _vault.Forwards();
         Logs = _vault.Logs();
@@ -765,6 +768,19 @@ internal sealed class AppModel
 
     public void RenameKey(SshKey k, string label) { try { _vault?.RenameKey(k.Id, label); } catch { } DataChanged(); }
     public void DeleteKey(SshKey k) { try { _vault?.DeleteKey(k.Id); } catch { } DataChanged(); }
+
+    // MARK: Identitas
+
+    public Credential? CredentialById(string? id) => id == null ? null : Credentials.FirstOrDefault(c => c.Id == id);
+
+    /// <summary>Simpan identitas; host yang memakainya ikut diperbarui oleh core.</summary>
+    public Credential? Save(Credential c)
+    {
+        try { var saved = _vault!.UpsertCredential(c); DataChanged(); return saved; }
+        catch (Exception e) { Flash(Errors.Text(e)); return null; }
+    }
+
+    public void Delete(Credential c) { try { _vault?.DeleteCredential(c.Id); } catch { } DataChanged(); }
 
     // MARK: Snippets
 

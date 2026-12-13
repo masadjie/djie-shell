@@ -7,7 +7,14 @@ struct KeychainView: View {
 
     enum Sheet: Identifiable {
         case generate, importKey
-        var id: Int { hashValue }
+        case identity(Credential)
+        var id: String {
+            switch self {
+            case .generate: "generate"
+            case .importKey: "import"
+            case .identity(let c): "identity-\(c.id)"
+            }
+        }
     }
 
     var body: some View {
@@ -16,16 +23,21 @@ struct KeychainView: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Keychain").font(.system(size: 26, weight: .bold, design: .rounded))
-                        Text(L("SSH key tersimpan terenkripsi di vault. Pakai di host lewat Credentials → SSH Key."))
+                        Text(L("Identitas login dan SSH key tersimpan terenkripsi di vault. Pilih di host lewat Credentials."))
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button { sheet = .identity(.blank()) } label: { Label(L("Identitas baru"), systemImage: "person.text.rectangle") }
+                        .buttonStyle(SecondaryButtonStyle())
                     Button { sheet = .importKey } label: { Label(L("Import"), systemImage: "square.and.arrow.down") }
                         .buttonStyle(SecondaryButtonStyle())
                     Button { sheet = .generate } label: { Label(L("Generate Key"), systemImage: "sparkles") }
                         .buttonStyle(PrimaryButtonStyle())
                 }
 
+                identities
+
+                Text(L("SSH Key")).font(.system(size: 15, weight: .semibold))
                 if model.keys.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "key.horizontal")
@@ -35,7 +47,7 @@ struct KeychainView: View {
                         Text(L("Belum ada SSH key")).font(.title3.bold())
                         Text(L("Generate key Ed25519 baru atau import dari ~/.ssh.")).foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity).padding(.top, 70)
+                    .frame(maxWidth: .infinity).padding(.top, 30)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
                         ForEach(Array(model.keys.enumerated()), id: \.element.id) { i, k in
@@ -50,8 +62,185 @@ struct KeychainView: View {
             switch s {
             case .generate: GenerateKeySheet()
             case .importKey: ImportKeySheet()
+            case .identity(let c): IdentitySheet(original: c)
             }
         }
+    }
+
+    @ViewBuilder
+    private var identities: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("Identitas")).font(.system(size: 15, weight: .semibold))
+            if model.credentials.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.text.rectangle").font(.system(size: 22, weight: .light)).foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Belum ada identitas")).font(.system(size: 13, weight: .medium))
+                        Text(L("Simpan username dan password atau SSH key sekali, lalu pilih di banyak host. Ganti password di satu tempat, semua host ikut."))
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button(L("Buat identitas")) { sheet = .identity(.blank()) }.buttonStyle(SecondaryButtonStyle())
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.ink.opacity(0.08)))
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+                    ForEach(Array(model.credentials.enumerated()), id: \.element.id) { i, c in
+                        IdentityCard(credential: c) { sheet = .identity(c) }.staggerIn(i, base: 0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct IdentityCard: View {
+    @Environment(AppModel.self) private var model
+    let credential: Credential
+    let edit: () -> Void
+    @State private var hover = false
+    @State private var confirmDelete = false
+
+    private var usedBy: Int { model.ownHosts.filter { $0.credentialId == credential.id }.count }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accent.opacity(0.15))
+                Image(systemName: "person.text.rectangle.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.accent)
+            }
+            .frame(width: 40, height: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(credential.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Text(credential.summary).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                Text(usedBy == 0 ? L("Belum dipakai") : L("Dipakai {} host", usedBy)).font(.caption).foregroundStyle(.tertiary)
+            }
+            Spacer()
+            IconButton(symbol: "pencil", help: L("Edit"), action: edit)
+            IconButton(symbol: "trash", help: L("Hapus"), tint: .red) { confirmDelete = true }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(hover ? Theme.cardHover : Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.ink.opacity(hover ? 0.14 : 0.08)))
+        .animation(.djieHover, value: hover)
+        .onHover { hover = $0 }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: edit)
+        .confirmDelete($confirmDelete, title: L("Hapus identitas “{}”?", credential.title),
+                       message: usedBy > 0
+                           ? L("{} host yang memakai identitas ini tetap bisa login dengan username dan kredensial terakhirnya, tapi tidak lagi ikut berubah.", usedBy)
+                           : L("Tindakan ini tidak bisa dibatalkan.")) {
+            model.delete(credential)
+        }
+    }
+}
+
+/// Buat atau ubah identitas. `onSaved` dipanggil dengan identitas yang tersimpan (mis. untuk langsung dipilih di host).
+struct IdentitySheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let original: Credential
+    var onSaved: (Credential) -> Void = { _ in }
+    @State private var c: Credential
+    @State private var showPassword = false
+    @State private var creatingKey = false
+
+    init(original: Credential, onSaved: @escaping (Credential) -> Void = { _ in }) {
+        self.original = original
+        self.onSaved = onSaved
+        _c = State(initialValue: original)
+    }
+
+    private var isNew: Bool { original.id.isEmpty }
+    private var usedBy: Int { isNew ? 0 : model.ownHosts.filter { $0.credentialId == original.id }.count }
+    private var canSave: Bool {
+        !c.username.trimmingCharacters(in: .whitespaces).isEmpty && (c.auth != .key || c.keyId != nil)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(isNew ? L("Identitas baru") : L("Edit identitas")).font(.title3.bold())
+            Text(L("Username dan cara login yang bisa dipilih di banyak host."))
+                .font(.callout).foregroundStyle(.secondary)
+            FieldRow(icon: "tag") { TextField(L("Label (mis. Deploy kantor)"), text: $c.label).textFieldStyle(.plain) }
+            FieldRow(icon: "person.fill") { TextField(L("Username"), text: $c.username).textFieldStyle(.plain) }
+            Picker("", selection: $c.auth.animation(.djie)) {
+                Text(L("Password")).tag(AuthMethod.password)
+                Text(L("SSH Key")).tag(AuthMethod.key)
+                Text(L("Agent")).tag(AuthMethod.agent)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            switch c.auth {
+            case .password:
+                FieldRow(icon: "ellipsis.rectangle") {
+                    Group {
+                        if showPassword { TextField(L("Password"), text: passwordBinding) } else { SecureField(L("Password"), text: passwordBinding) }
+                    }
+                    .textFieldStyle(.plain)
+                    Button { showPassword.toggle() } label: { Image(systemName: showPassword ? "eye" : "eye.slash") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+                Text(L("Kosongkan jika ingin mengetik password saat connect.")).font(.caption).foregroundStyle(.tertiary)
+            case .key:
+                Menu {
+                    ForEach(model.keys) { k in
+                        Button { c.keyId = k.id } label: {
+                            Label("\(k.label) · \(k.keyType)", systemImage: c.keyId == k.id ? "checkmark" : "key")
+                        }
+                    }
+                    if !model.keys.isEmpty { Divider() }
+                    Button(L("Buat / impor SSH key…")) { creatingKey = true }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "key.fill").foregroundStyle(Theme.accent)
+                        Text(model.key(id: c.keyId)?.label ?? L("Pilih SSH key")).font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.ink.opacity(0.1)))
+                }
+                .menuStyle(.button).buttonStyle(.plain)
+            case .agent:
+                Label(L("Memakai SSH agent sistem (mis. 1Password, ssh-agent)."), systemImage: "person.badge.key")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if usedBy > 0 {
+                Label(L("{} host memakai identitas ini dan ikut berubah saat disimpan.", usedBy), systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button(L("Batal")) { dismiss() }.buttonStyle(SecondaryButtonStyle()).keyboardShortcut(.cancelAction)
+                Button(L("Simpan")) {
+                    var item = c
+                    item.username = item.username.trimmingCharacters(in: .whitespaces)
+                    item.label = item.label.trimmingCharacters(in: .whitespaces)
+                    if item.auth != .password { item.password = nil }
+                    if item.auth != .key { item.keyId = nil }
+                    if let saved = model.save(item) {
+                        onSaved(saved)
+                        dismiss()
+                    }
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.return)
+                .disabled(!canSave)
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
+        .sheet(isPresented: $creatingKey) {
+            GenerateKeySheet()
+        }
+    }
+
+    private var passwordBinding: Binding<String> {
+        Binding(get: { c.password ?? "" }, set: { c.password = $0.isEmpty ? nil : $0 })
     }
 }
 

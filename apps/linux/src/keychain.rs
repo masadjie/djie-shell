@@ -1,7 +1,7 @@
 //! Keychain: generate, import, salin public key, ganti nama, dan hapus SSH key.
 
 use adw::prelude::*;
-use djie_core::SshKey;
+use djie_core::{AuthMethod, Credential, SshKey};
 use gtk::{gio, glib};
 
 use crate::ctx::{self, Ctx};
@@ -18,10 +18,15 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let c = ctx.clone();
     generate.connect_clicked(move |_| generate_dialog(&c));
 
+    let identity = gtk::Button::builder().build();
+    identity.set_child(Some(&adw::ButtonContent::builder().icon_name("contact-new-symbolic").label(tr!("Identitas baru")).build()));
+    let c = ctx.clone();
+    identity.connect_clicked(move |_| identity_dialog(&c, ctx::blank_credential(), |_| {}));
+
     let (root, body) = page::scaffold(
         &tr!("Keychain"),
-        &tr!("SSH key tersimpan terenkripsi di vault. Pakai di host lewat Credentials → SSH Key."),
-        &[import.upcast(), generate.upcast()],
+        &tr!("Identitas login dan SSH key tersimpan terenkripsi di vault. Pilih di host lewat Credentials."),
+        &[identity.upcast(), import.upcast(), generate.upcast()],
     );
 
     let c = ctx.clone();
@@ -32,6 +37,10 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 
 fn render(ctx: &Ctx, body: &gtk::Box) {
     page::clear(body);
+    body.append(&identities(ctx));
+    let heading = gtk::Label::builder().label("SSH Key").xalign(0.0).margin_top(12).build();
+    heading.add_css_class("heading");
+    body.append(&heading);
     let keys = ctx.keys();
     if keys.is_empty() {
         body.append(
@@ -82,6 +91,167 @@ fn render(ctx: &Ctx, body: &gtk::Box) {
         list.append(&row);
     }
     body.append(&list);
+}
+
+/// Daftar identitas (username + password / key yang bisa dipakai banyak host).
+fn identities(ctx: &Ctx) -> gtk::Widget {
+    let group = adw::PreferencesGroup::builder().title(tr!("Identitas")).build();
+    let creds = ctx.credentials();
+    if creds.is_empty() {
+        let row = adw::ActionRow::builder()
+            .title(tr!("Belum ada identitas"))
+            .subtitle(tr!("Simpan username dan password atau SSH key sekali, lalu pilih di banyak host. Ganti password di satu tempat, semua host ikut."))
+            .build();
+        row.set_subtitle_lines(3);
+        row.add_prefix(&gtk::Image::from_icon_name("contact-new-symbolic"));
+        let add = gtk::Button::builder().label(tr!("Buat identitas")).valign(gtk::Align::Center).build();
+        let c = ctx.clone();
+        add.connect_clicked(move |_| identity_dialog(&c, ctx::blank_credential(), |_| {}));
+        row.add_suffix(&add);
+        group.add(&row);
+        return group.upcast();
+    }
+    let hosts = ctx.hosts();
+    for cr in creds {
+        let used = hosts.iter().filter(|h| h.credential_id.as_deref() == Some(cr.id.as_str())).count();
+        let usage = if used == 0 { tr!("Belum dipakai") } else { tr!("Dipakai {} host", used) };
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&ctx::credential_title(&cr)))
+            .subtitle(glib::markup_escape_text(&format!("{} · {usage}", ctx::credential_summary(&cr))))
+            .activatable(true)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+        let (c, item) = (ctx.clone(), cr.clone());
+        row.connect_activated(move |_| identity_dialog(&c, item.clone(), |_| {}));
+        let edit = gtk::Button::builder().icon_name("document-edit-symbolic").tooltip_text(tr!("Edit")).valign(gtk::Align::Center).build();
+        edit.add_css_class("flat");
+        let (c, item) = (ctx.clone(), cr.clone());
+        edit.connect_clicked(move |_| identity_dialog(&c, item.clone(), |_| {}));
+        row.add_suffix(&edit);
+        let del = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text(tr!("Hapus")).valign(gtk::Align::Center).build();
+        del.add_css_class("flat");
+        let (c, item) = (ctx.clone(), cr.clone());
+        del.connect_clicked(move |_| {
+            let body = if used > 0 {
+                tr!("{} host yang memakai identitas ini tetap bisa login dengan username dan kredensial terakhirnya, tapi tidak lagi ikut berubah.", used)
+            } else {
+                tr!("Tindakan ini tidak bisa dibatalkan.")
+            };
+            let (c2, id) = (c.clone(), item.id.clone());
+            c.confirm_delete(&tr!("Hapus identitas “{}”?", ctx::credential_title(&item)), &body, &tr!("Hapus"), move || {
+                if let Some(v) = c2.vault() {
+                    match v.delete_credential(id.clone()) {
+                        Ok(()) => c2.changed(),
+                        Err(e) => c2.error(e),
+                    }
+                }
+            });
+        });
+        row.add_suffix(&del);
+        group.add(&row);
+    }
+    group.upcast()
+}
+
+/// Buat atau ubah identitas. `on_saved` menerima identitas yang tersimpan (mis. untuk langsung dipilih di host).
+pub fn identity_dialog(ctx: &Ctx, original: Credential, on_saved: impl Fn(Credential) + 'static) {
+    let is_new = original.id.is_empty();
+    let d = adw::AlertDialog::new(
+        Some(&if is_new { tr!("Identitas baru") } else { tr!("Edit identitas") }),
+        Some(&tr!("Username dan cara login yang bisa dipilih di banyak host.")),
+    );
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let label = adw::EntryRow::builder().title(tr!("Label (mis. Deploy kantor)")).text(&original.label).build();
+    let user = adw::EntryRow::builder().title(tr!("Username")).text(&original.username).build();
+    let auth = adw::ComboRow::builder().title(tr!("Autentikasi")).model(&gtk::StringList::new(&["Password", "SSH Key", "Agent"])).build();
+    auth.set_selected(match original.auth {
+        AuthMethod::Password => 0,
+        AuthMethod::Key => 1,
+        AuthMethod::Agent => 2,
+    });
+    let pass = adw::PasswordEntryRow::builder().title(tr!("Password")).text(original.password.as_deref().unwrap_or("")).build();
+    let keys = ctx.keys();
+    let names: Vec<String> = keys.iter().map(|k| format!("{} · {}", k.label, k.key_type)).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let key_row = adw::ComboRow::builder().title(tr!("Pilih SSH key")).model(&gtk::StringList::new(&refs)).build();
+    if let Some(i) = original.key_id.as_deref().and_then(|id| keys.iter().position(|k| k.id == id)) {
+        key_row.set_selected(i as u32);
+    }
+    let note = adw::ActionRow::builder().build();
+    note.add_css_class("dim-label");
+    note.set_subtitle_lines(3);
+    for w in [label.upcast_ref::<gtk::Widget>(), user.upcast_ref(), auth.upcast_ref(), pass.upcast_ref(), key_row.upcast_ref(), note.upcast_ref()] {
+        list.append(w);
+    }
+    let used = if is_new { 0 } else { ctx.hosts().iter().filter(|h| h.credential_id.as_deref() == Some(original.id.as_str())).count() };
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.append(&list);
+    if used > 0 {
+        let info = gtk::Label::builder().label(tr!("{} host memakai identitas ini dan ikut berubah saat disimpan.", used)).wrap(true).xalign(0.0).build();
+        info.add_css_class("dim-label");
+        info.add_css_class("caption");
+        content.append(&info);
+    }
+    d.set_extra_child(Some(&content));
+    d.add_responses(&[("cancel", &tr!("Batal")), ("ok", &tr!("Simpan"))]);
+    d.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("ok"));
+    d.set_close_response("cancel");
+
+    let no_keys = keys.is_empty();
+    let sync = {
+        let (d, user, auth, pass, key_row, note) = (d.clone(), user.clone(), auth.clone(), pass.clone(), key_row.clone(), note.clone());
+        move || {
+            let s = auth.selected();
+            pass.set_visible(s == 0);
+            key_row.set_visible(s == 1 && !no_keys);
+            note.set_subtitle(&match s {
+                0 => tr!("Kosongkan jika ingin mengetik password saat connect."),
+                1 if no_keys => tr!("Belum ada SSH key. Buat atau impor dulu di halaman Keychain."),
+                1 => String::new(),
+                _ => tr!("Memakai SSH agent sistem (mis. ssh-agent, GNOME Keyring, 1Password)."),
+            });
+            note.set_visible(!note.subtitle().unwrap_or_default().is_empty());
+            let ok = !user.text().trim().is_empty() && (s != 1 || !no_keys);
+            d.set_response_enabled("ok", ok);
+        }
+    };
+    sync();
+    let s = sync.clone();
+    auth.connect_selected_notify(move |_| s());
+    let s = sync.clone();
+    user.connect_changed(move |_| s());
+
+    let c = ctx.clone();
+    d.connect_response(None, move |_, r| {
+        if r != "ok" {
+            return;
+        }
+        let auth = match auth.selected() {
+            1 => AuthMethod::Key,
+            2 => AuthMethod::Agent,
+            _ => AuthMethod::Password,
+        };
+        let item = Credential {
+            label: label.text().trim().to_string(),
+            username: user.text().trim().to_string(),
+            auth,
+            password: if auth == AuthMethod::Password { Some(pass.text().to_string()).filter(|p| !p.is_empty()) } else { None },
+            key_id: if auth == AuthMethod::Key { keys.get(key_row.selected() as usize).map(|k| k.id.clone()) } else { None },
+            ..original.clone()
+        };
+        let Some(v) = c.vault() else { return };
+        match v.upsert_credential(item) {
+            Ok(saved) => {
+                c.changed();
+                on_saved(saved);
+            }
+            Err(e) => c.error(e),
+        }
+    });
+    d.present(Some(&ctx.window));
 }
 
 fn delete_dialog(ctx: &Ctx, k: &SshKey, used: usize) {
