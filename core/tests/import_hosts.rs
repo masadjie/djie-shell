@@ -44,6 +44,7 @@ fn import_into_vault() {
         env: vec![],
         charset: "UTF-8".into(),
         terminal_theme: None,
+        credential_id: None,
         updated_at: 0,
         deleted: false,
     };

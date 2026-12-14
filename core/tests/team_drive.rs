@@ -40,7 +40,7 @@ fn host(label: &str) -> Host {
         id: String::new(), label: label.into(), hostname: format!("{label}.internal"), group: None, port: 22,
         username: "deploy".into(), auth: AuthMethod::Password, password: Some("pw-".to_string() + label), key_id: None,
         agent_forwarding: false, startup_snippet: None, jump_host_id: None, proxy: None, env: vec![],
-        charset: "UTF-8".into(), terminal_theme: None, tags: vec![], color: "#3fd0b4".into(), updated_at: 0, deleted: false,
+        charset: "UTF-8".into(), terminal_theme: None, credential_id: None, tags: vec![], color: "#3fd0b4".into(), updated_at: 0, deleted: false,
     }
 }
 
