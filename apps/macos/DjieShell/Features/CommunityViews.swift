@@ -34,6 +34,7 @@ struct AboutView: View {
 
                 VStack(alignment: .leading, spacing: 0) {
                     InfoRow(label: L("Dibuat oleh"), value: "Adjie Kurniawan")
+                    InfoRow(label: L("Kontributor"), value: "Dimas Ardiansyah Putra (@dimasardnsyh)")
                     InfoRow(label: L("Antarmuka"), value: "SwiftUI (native macOS)")
                     InfoRow(label: L("Inti"), value: "djie-core · Rust (vault, sync, keychain)")
                     InfoRow(label: L("Enkripsi"), value: "Argon2id + XChaCha20-Poly1305")

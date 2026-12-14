@@ -244,7 +244,8 @@ internal sealed class AboutPage : PageBase
         var family = Family();
 
         var info = Ui.Col(0,
-            InfoRow(L.T("Dibuat oleh"), "Adjie Kurniawan"), InfoRow(L.T("Antarmuka"), L.T("WinUI 3 (native Windows)")),
+            InfoRow(L.T("Dibuat oleh"), "Adjie Kurniawan"), InfoRow(L.T("Kontributor"), "Dimas Ardiansyah Putra (@dimasardnsyh)"),
+            InfoRow(L.T("Antarmuka"), L.T("WinUI 3 (native Windows)")),
             InfoRow(L.T("Inti"), L.T("djie-core · Rust (vault, sync, keychain)")), InfoRow(L.T("Enkripsi"), "Argon2id + XChaCha20-Poly1305"),
             InfoRow("Terminal", "xterm.js · ConPTY · OpenSSH"), InfoRow("Sync", "Google Drive (appDataFolder), zero-knowledge", true));
         var infoCard = Ui.Card(info, 4);

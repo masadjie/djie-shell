@@ -305,5 +305,6 @@
  "Belum ada SSH key. Buat atau impor dulu di halaman Keychain.": "No SSH keys yet. Create or import one on the Keychain page first.",
  "Ekspor CSV hasil yang aktif (grid yang terakhir diklik). Tiap grid juga punya tombol Ekspor CSV sendiri.": "Export the active result as CSV (the grid you clicked last). Each grid also has its own Export CSV button.",
  "Tampilan hasil": "Results view",
- "baris": "rows"
+ "baris": "rows",
+ "Kontributor": "Contributor"
 }

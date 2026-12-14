@@ -102,6 +102,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     info.set_selection_mode(gtk::SelectionMode::None);
     for (k, v) in [
         (tr!("Dibuat oleh"), "Adjie Kurniawan".to_string()),
+        (tr!("Kontributor"), "Dimas Ardiansyah Putra (@dimasardnsyh)".to_string()),
         (tr!("Antarmuka"), "GTK4 + libadwaita".to_string()),
         (tr!("Inti"), "djie-core · Rust".to_string()),
         (tr!("Enkripsi"), "Argon2id + XChaCha20-Poly1305".to_string()),

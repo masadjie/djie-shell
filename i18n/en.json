@@ -787,6 +787,7 @@
  "Koneksi terputus": "Connection lost",
  "Koneksi {}": "{} connection",
  "Koneksi: {}\nDatabase: {}\n\nQuery ini bisa mengubah atau menghapus data. Pastikan targetnya benar.": "Connection: {}\nDatabase: {}\n\nThis query can change or delete data. Make sure the target is right.",
+ "Kontributor": "Contributor",
  "Kosong": "Empty",
  "Kosongkan": "Clear",
  "Kosongkan jika ingin mengetik password saat connect.": "Leave empty to type the password when connecting.",

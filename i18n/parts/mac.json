@@ -1076,5 +1076,6 @@
  "Pilih semua (⌘A)": "Select all (⌘A)",
  "Seret untuk mengubah lebar kolom, klik ganda untuk menyesuaikan isi": "Drag to resize the column, double-click to fit its contents",
  "{} sel disalin": "{} cells copied",
- "⌘⏎ menjalankan teks yang diblok": "⌘⏎ runs the selected text"
+ "⌘⏎ menjalankan teks yang diblok": "⌘⏎ runs the selected text",
+ "Kontributor": "Contributor"
 }

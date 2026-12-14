@@ -60,6 +60,7 @@ struct AboutView: View {
 
                 VStack(spacing: 0) {
                     row(L("Dibuat oleh"), "Adjie Kurniawan")
+                    row(L("Kontributor"), "Dimas Ardiansyah Putra (@dimasardnsyh)")
                     row(L("Antarmuka"), "SwiftUI (native iOS)")
                     row(L("Inti"), "djie-core · Rust")
                     row(L("Enkripsi"), "Argon2id + XChaCha20-Poly1305")
