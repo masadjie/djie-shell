@@ -95,9 +95,11 @@ internal static class Settings
     public const string ProfileName = "profile.name";
     public const string ProfilePicture = "profile.picture";
     public const string DbShowTree = "db.showTree";
+    public const string DbResultsStacked = "db.resultsStacked";  // tab SQL: hasil bertumpuk (true, bawaan) atau tab per hasil
     public const string DriveFileScope = "google.driveFile";
     public const string DashboardAlerts = "dashboard.alerts";
     public const string DashboardMonitor = "dashboard.monitor";  // pantau status server di Dashboard
+    public const string SavedWorkspaces = "terminal.workspaces";  // workspace tersimpan: JSON tata letak + id host (tanpa password)
     public const string LocalShell = "terminal.localShell";   // shell bawaan tab terminal lokal        // daftar database & tabel di kiri
 }
 

@@ -427,6 +427,30 @@ fn fill_new_tab_popover(ctx: &Ctx, popover: &gtk::Popover) {
             s.grab_focus();
         });
     }
+    // Koneksi database tersimpan: dibuka sebagai tab (seperti tab SSH)
+    let dbs = ctx.vault().map(|v| v.databases()).unwrap_or_default();
+    if !dbs.is_empty() {
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        root.append(&heading(&tr!("Database")));
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        for d in dbs {
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&crate::database::title(&d)))
+                .subtitle(crate::database::engine_name(&d))
+                .activatable(true)
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name("drive-multidisk-symbolic"));
+            let (c, pop) = (ctx.clone(), popover.clone());
+            row.connect_activated(move |_| {
+                pop.popdown();
+                crate::database::open(&c, &d);
+            });
+            list.append(&row);
+        }
+        root.append(&gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(200).build());
+    }
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     root.append(&heading(&tr!("Shell lokal")));
     let local = entry("utilities-terminal-symbolic", &tr!("Terminal lokal"));

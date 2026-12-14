@@ -40,7 +40,7 @@ internal abstract class PageBase : Grid
 }
 
 /// <summary>Jendela utama setelah vault terbuka: sidebar, strip tab, konten, inspector host.</summary>
-internal sealed class ShellPage : Grid
+internal sealed partial class ShellPage : Grid
 {
     private readonly AppModel M = App.Model;
     private readonly Border _sidebar = new();
@@ -81,14 +81,19 @@ internal sealed class ShellPage : Grid
         var toastLayer = new Grid { IsHitTestVisible = false, Children = { _toast } };
         SetColumnSpan(toastLayer, 3);
         Children.Add(toastLayer);
+        // Lapisan seret & lepas (bayangan tab + penanda zona), di atas terminal
+        SetColumnSpan(_dragLayer, 3);
+        Children.Add(_dragLayer);
 
         _onChange = OnChange;
         M.Changed += _onChange;
+        M.PaneHasRoom = PaneHasRoom;
+        _terminals.SizeChanged += (s, e) => LayoutWorkspace();
         Retheme();
         SyncTerminals();
     }
 
-    public void Detach() => M.Changed -= _onChange;
+    public void Detach() { M.Changed -= _onChange; M.PaneHasRoom = null; }
 
     /// <summary>Gambar ulang semua bagian (mis. setelah ganti tema terang/gelap). View terminal tidak dibuat ulang.</summary>
     public void Retheme()
@@ -120,10 +125,12 @@ internal sealed class ShellPage : Grid
             case "data": case "sync": case "update": RenderSidebar(); RenderTabs(); break;
             case "sessions": SyncTerminals(); RenderTabs(); RenderContent(); M.SyncServerStats(); RenderServerPanel(); break;
             case "serverinfo": RenderTabs(); RenderServerPanel(); break;
-            case "session": RenderTabs(); break;
+            case "session": RenderTabs(); RefreshWorkspaceChrome(); break;
+            // Fokus panel / maksimalkan: header & tata letak saja, terminal tidak dibangun ulang
+            case "pane": RenderTabs(); RefreshWorkspaceChrome(); M.SyncServerStats(); RenderServerPanel(); break;
             case "editing": RenderInspector(); break;
             case "toast": RenderToast(); break;
-            case "db": if (M.Section == Section.Database) { _shownSection = null; RenderContent(); } break;
+            case "db": RenderTabs(); if (M.Section == Section.Database) { _shownSection = null; RenderContent(); } break;
         }
     }
 
@@ -189,7 +196,7 @@ internal sealed class ShellPage : Grid
 
     private UIElement SidebarRow(Section s)
     {
-        var selected = M.ActiveSessionId == null && M.Section == s;
+        var selected = M.HomeShown && M.Section == s;
         // Gaya Tenang: ikon garis satu warna (aksen saat dipilih); Aurora: kotak warna-warni
         UIElement icon = Theme.Calm
             ? new FontIcon { Glyph = s.Glyph(), FontSize = 14, Width = 20, Foreground = selected ? Theme.AccentBrush : Theme.Text2 }
@@ -274,10 +281,16 @@ internal sealed class ShellPage : Grid
 
     private void RenderTabs()
     {
-        var home = TabChip(M.ActiveSessionId == null, Ui.Icon(G.Apps, 13), M.ShowHome, null);
+        var dbActive = M.DbTabs.Any(M.DbTabActive);
+        _wsChips.Clear();
+        var home = TabChip(M.HomeShown && !dbActive, Ui.Icon(G.Apps, 13), HomeClicked, null);
         ToolTipService.SetToolTip(home, L.T("Daftar host (Ctrl+Shift+0)"));
         var tabs = Ui.Row(6);
-        for (int i = 0; i < M.Sessions.Count; i++) tabs.Children.Add(SessionTab(M.Sessions[i], i));
+        // Tab sesi biasa lalu workspace (sesi di dalam workspace tidak tampil sebagai tab sendiri)
+        var entries = M.TabEntries();
+        for (int i = 0; i < entries.Count; i++)
+            tabs.Children.Add(entries[i] is TermWorkspace w ? WorkspaceTab(w, i) : SessionTab((TerminalSession)entries[i], i));
+        foreach (var ws in M.DbTabs) tabs.Children.Add(DbTab(ws));
         var tabScroll = new ScrollViewer
         {
             Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -293,19 +306,11 @@ internal sealed class ShellPage : Grid
             ToolTipService.SetToolTip(info, L.T("Spesifikasi & grafik server (Ctrl+Shift+I)"));
             right.Children.Add(info);
         }
-        if (M.ActiveSessionId != null)
+        if (!M.HomeShown && !dbActive)
         {
-            right.Children.Add(SplitMenu());
-            if (M.SplitVisible)
-            {
-                var on = M.Broadcast;
-                var bc = Ui.Plain(Ui.Row(6, Ui.Icon("\uE95A", 12, on ? Theme.Brush(Theme.Orange) : Theme.Text2),
-                        Ui.Text("Broadcast", 12, on ? FontWeights.SemiBold : FontWeights.Normal, on ? Theme.Brush(Theme.Orange) : Theme.Text2)),
-                    M.ToggleBroadcast, new Thickness(10, 5, 10, 5));
-                if (on) bc.Background = Theme.Brush(Theme.Orange, 0.16);
-                ToolTipService.SetToolTip(bc, L.T("Ketik sekali, kirim ke semua panel split (Ctrl+Shift+B)"));
-                right.Children.Add(bc);
-            }
+            if (M.ActiveWorkspace is { } aw) right.Children.Add(LayoutMenu(aw));
+            else right.Children.Add(SplitMenu());
+            if (M.ActiveWorkspace is { } bw && bw.SessionIds.Count() >= 2) right.Children.Add(BroadcastMenu(bw));
             right.Children.Add(AutocompleteMenu());
             if (M.Snippets.Length > 0)
             {
@@ -376,6 +381,39 @@ internal sealed class ShellPage : Grid
         menu.Items.Add(new MenuFlyoutSeparator());
         Item("Tutup", () => M.Close(s));
         chip.ContextFlyout = menu;
+        // Seret tab ke panel workspace (atau ke terminal tab lain) untuk menempelkannya
+        WireDrag(chip, () => new DragState { SessionId = s.Id, Title = s.Title });
+        return chip;
+    }
+
+    /// <summary>Tombol beranda: dari tab database kembali ke halaman yang terakhir (bukan tetap di tab database).</summary>
+    private void HomeClicked()
+    {
+        if (M.DbTabs.Any(M.DbTabActive)) M.Navigate(Section.Hosts);
+        else M.ShowHome();
+    }
+
+    /// <summary>Tab koneksi database (tab SQL): ikon database, nama koneksi, tombol tutup.</summary>
+    private UIElement DbTab(DbWorkspace ws)
+    {
+        var active = M.DbTabActive(ws);
+        var tint = DbPreset.Find(ws.Conn).Color;
+        var icon = Ui.Icon(G.Database, 11, Theme.Brush(tint));
+        if (ws.State == DbWorkspace.Status.Connecting) Ui.Pulse(icon);
+        var name = ws.Caption ?? ws.Conn.Title();
+        var title = Ui.Text(name, 12, FontWeights.Medium, active ? Theme.Text : Theme.Text2).With(t => t.MaxWidth = 150);
+        var close = Ui.IconBtn(G.Close, L.T("Tutup koneksi"), () => M.CloseDatabase(ws), size: 8);
+        close.Padding = new Thickness(4);
+        close.Opacity = active ? 1 : 0.5;
+        var tip = ws.Conn.Engine.Title() + (ws.SqlTarget ?? ws.ActiveDatabase) switch { { Length: > 0 } db => "  ·  " + db, _ => "" };
+        var chip = TabChip(active, Ui.Row(7, icon, title, close), () => M.ActivateDb(ws), tip);
+        var menu = new MenuFlyout();
+        void Item(string t, Action a) { var i = new MenuFlyoutItem { Text = L.T(t) }; i.Click += (_, _) => a(); menu.Items.Add(i); }
+        Item("Sambung ulang", () => { M.ActivateDb(ws); _ = ws.Connect(M.SshTarget(ws.Conn.SshHostId)); });
+        Item("Duplikat tab", () => _ = M.OpenDatabase(ws.Conn, duplicate: true));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Item("Tutup", () => M.CloseDatabase(ws));
+        chip.ContextFlyout = menu;
         return chip;
     }
 
@@ -409,13 +447,7 @@ internal sealed class ShellPage : Grid
                 {
                     shown = HostsPage.Filter(M.Hosts, q);
                     list.Items.Clear();
-                    foreach (var h in shown)
-                    {
-                        var dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = Theme.Brush(h.Color), VerticalAlignment = VerticalAlignment.Center };
-                        var name = Ui.Text(h.Title(), 12.5, FontWeights.Medium).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis);
-                        var addr = Ui.Text(h.DisplayAddress(M.HideAddresses), 11, fg: Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis);
-                        list.Items.Add(Ui.Columns("Auto,*", 9, dot, Ui.Col(1, name, addr)).With(g => g.Tag = h.Id));
-                    }
+                    foreach (var h in shown) list.Items.Add(HostRow(h));
                     empty.Text = shown.Length == 0 ? L.T("Tidak ada host yang cocok dengan “{}”", q) : "";
                     empty.Visibility = shown.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                 }
@@ -433,6 +465,35 @@ internal sealed class ShellPage : Grid
                 body.Children.Add(box);
                 body.Children.Add(list);
                 body.Children.Add(empty);
+            }
+
+            // Koneksi database tersimpan: buka sebagai tab SQL
+            if (M.Databases.Length > 0)
+            {
+                body.Children.Add(new Border { Height = 1, Background = Theme.Ink(0.08), Margin = new Thickness(0, 2, 0, 2) });
+                body.Children.Add(Header(L.T("Database")));
+                var dbList = Ui.Col(2);
+                foreach (var c in M.Databases)
+                {
+                    var label = Ui.Row(8, Ui.Icon(G.Database, 12, Theme.Brush(DbPreset.Find(c).Color)),
+                        Ui.Text(c.Title(), 12.5).With(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.MaxWidth = 250; }));
+                    dbList.Children.Add(Entry(label, () => _ = M.OpenDatabase(c)));
+                }
+                body.Children.Add(new ScrollViewer { Content = dbList, MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            }
+
+            body.Children.Add(new Border { Height = 1, Background = Theme.Ink(0.08), Margin = new Thickness(0, 2, 0, 2) });
+            body.Children.Add(Header(L.T("Workspace")));
+            var newWs = Ui.Row(8, Ui.Icon("\uF0E2", 12, Theme.AccentBrush), Ui.Text(L.T("Workspace baru"), 12.5),
+                Ui.Text(L.T("beberapa terminal dalam satu tab"), 11, fg: Theme.Text3));
+            body.Children.Add(Entry(newWs, () => M.NewWorkspace()));
+            // Workspace tersimpan: tata letak + host tiap panel
+            var saved = M.SavedWorkspaces;
+            if (saved.Count > 0)
+            {
+                var savedList = Ui.Col(2);
+                foreach (var sw in saved.OrderByDescending(x => x.SavedAt)) savedList.Children.Add(SavedWorkspaceRow(sw, flyout.Hide));
+                body.Children.Add(new ScrollViewer { Content = savedList, MaxHeight = 170, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
             }
 
             body.Children.Add(new Border { Height = 1, Background = Theme.Ink(0.08), Margin = new Thickness(0, 2, 0, 2) });
@@ -456,42 +517,39 @@ internal sealed class ShellPage : Grid
         return flyout;
     }
 
-    /// <summary>Menu Split: duplikat tab, gabung tab lain, atau host baru.</summary>
+    /// <summary>Menu Split untuk tab biasa: tab ini dijadikan workspace bersama panel baru (duplikat, tab lain, atau host lain).</summary>
     private UIElement SplitMenu()
     {
         var f = new MenuFlyout();
-        void Item(string text, Action a, bool enabled = true)
+        void Item(string t, Action a)
         {
-            var i = new MenuFlyoutItem { Text = L.T(text), IsEnabled = enabled };
+            var i = new MenuFlyoutItem { Text = L.T(t) };
             i.Click += (s, e) => a();
             f.Items.Add(i);
         }
-        Item("Duplikat tab ini  (Ctrl+Shift+D)", M.SplitDuplicate, M.CanSplit);
-        var others = M.Sessions.Where(x => x.Id != M.ActiveSessionId && !(M.SplitVisible && M.SplitIds.Contains(x.Id))).ToList();
+        Item("Duplikat ke kanan  (Ctrl+Shift+D)", () => M.SplitActive(SplitAxis.Columns));
+        Item("Duplikat ke bawah  (Ctrl+Shift+E)", () => M.SplitActive(SplitAxis.Rows));
+        var others = M.Sessions.Where(x => x.Id != M.ActiveSessionId && M.WorkspaceOf(x.Id) == null).ToList();
         if (others.Count > 0)
         {
-            var sub = new MenuFlyoutSubItem { Text = L.T("Gabung tab"), IsEnabled = M.CanSplit };
+            var sub = new MenuFlyoutSubItem { Text = L.T("Gabung tab") };
             foreach (var o in others) { var it = new MenuFlyoutItem { Text = o.Title }; it.Click += (s, e) => M.SplitWith(o); sub.Items.Add(it); }
             f.Items.Add(sub);
         }
         if (M.Hosts.Length > 0)
         {
-            var sub = new MenuFlyoutSubItem { Text = L.T("Host baru"), IsEnabled = M.CanSplit };
+            var sub = new MenuFlyoutSubItem { Text = L.T("Host baru") };
             foreach (var h in M.Hosts) { var it = new MenuFlyoutItem { Text = h.Title() }; it.Click += (s, e) => M.SplitNew(h); sub.Items.Add(it); }
             f.Items.Add(sub);
         }
-        if (M.SplitVisible)
-        {
-            f.Items.Add(new MenuFlyoutSeparator());
-            Item(M.Broadcast ? "Matikan broadcast" : "Broadcast ke semua panel", M.ToggleBroadcast);
-            Item("Keluar dari split", M.Unsplit);
-        }
+        f.Items.Add(new MenuFlyoutSeparator());
+        Item("Workspace baru (kosong)", () => M.NewWorkspace());
         var b = new DropDownButton
         {
-            Content = Ui.Row(6, Ui.Icon("\uE89F", 12), Ui.Text(M.SplitVisible ? $"Split · {M.SplitIds.Count}" : "Split", 12)),
+            Content = Ui.Row(6, Ui.Icon("\uE89F", 12), Ui.Text("Split", 12)),
             Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0), Flyout = f,
         };
-        ToolTipService.SetToolTip(b, L.T("Bagi layar: 2–4 terminal berdampingan"));
+        ToolTipService.SetToolTip(b, L.T("Bagi layar: jadikan tab ini workspace dengan beberapa panel"));
         return b;
     }
 
@@ -530,104 +588,9 @@ internal sealed class ShellPage : Grid
         if (st != null) Ui.StaggerIn(_serverPanel, 0);
     }
 
-    private readonly List<UIElement> _splitChrome = [];
-
-    /// <summary>
-    /// Tampilkan tab aktif penuh, atau panel split dalam grid (2 kolom, 3 kolom, 2×2).
-    /// WebView2 tiap sesi tidak pernah dipindah induknya — hanya sel grid & margin yang berubah.
-    /// </summary>
-    private void SyncTerminals()
-    {
-        foreach (var s in M.Sessions)
-            if (!_terminals.Children.Contains(s.View)) _terminals.Children.Add(s.View);
-        foreach (var v in _terminals.Children.OfType<Microsoft.UI.Xaml.Controls.WebView2>().ToList())
-            if (!M.Sessions.Any(s => s.View == v)) _terminals.Children.Remove(v);
-        foreach (var c in _splitChrome) _terminals.Children.Remove(c);
-        _splitChrome.Clear();
-
-        var split = M.SplitVisible ? M.SplitIds.ToList() : [];
-        int cols = split.Count == 4 ? 2 : Math.Max(1, split.Count), rows = split.Count == 4 ? 2 : 1;
-        _terminals.ColumnDefinitions.Clear();
-        _terminals.RowDefinitions.Clear();
-        for (int c = 0; c < cols; c++) _terminals.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int r = 0; r < rows; r++) _terminals.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        _terminals.ColumnSpacing = _terminals.RowSpacing = split.Count > 0 ? 4 : 0;
-
-        foreach (var s in M.Sessions)
-        {
-            var idx = split.IndexOf(s.Id);
-            var active = s.Id == M.ActiveSessionId;
-            if (idx >= 0)
-            {
-                Place(s.View, idx % cols, idx / cols, 1, 1);
-                s.View.Margin = new Thickness(1, 27, 1, 1);
-                s.View.Visibility = Visibility.Visible;
-                var header = PaneHeader(s, active);
-                var border = new Border
-                {
-                    BorderThickness = new Thickness(active || M.Broadcast ? 1.5 : 1), CornerRadius = new CornerRadius(3), IsHitTestVisible = false,
-                    BorderBrush = M.Broadcast ? Theme.Brush(Theme.Orange, active ? 0.95 : 0.55) : active ? Theme.Brush(Theme.Accent, 0.85) : Theme.Ink(0.12),
-                };
-                foreach (var el in new FrameworkElement[] { header, border })
-                {
-                    Place(el, idx % cols, idx / cols, 1, 1);
-                    _terminals.Children.Add(el);
-                    _splitChrome.Add(el);
-                }
-            }
-            else
-            {
-                Place(s.View, 0, 0, cols, rows);
-                s.View.Margin = new Thickness(0);
-                s.View.Visibility = active && split.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
-            if (active) s.Focus();
-        }
-        if (split.Count > 0 && M.Broadcast)
-        {
-            var banner = new Border
-            {
-                Background = Theme.Brush(Theme.Orange), CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 6, 14, 7),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 16),
-                IsHitTestVisible = false,
-                Child = Ui.Row(8, Ui.Icon("\uE95A", 12, Theme.Brush("#000000", 0.8)),
-                    Ui.Text(L.T("Broadcast aktif — ketikan dikirim ke {} terminal", split.Count), 12, FontWeights.SemiBold, Theme.Brush("#000000", 0.8))),
-            };
-            Place(banner, 0, 0, cols, rows);
-            _terminals.Children.Add(banner);
-            _splitChrome.Add(banner);
-        }
-        _terminals.Visibility = M.ActiveSessionId == null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private static void Place(FrameworkElement e, int col, int row, int colSpan, int rowSpan)
-    {
-        Grid.SetColumn(e, col); Grid.SetRow(e, row);
-        Grid.SetColumnSpan(e, colSpan); Grid.SetRowSpan(e, rowSpan);
-    }
-
-    /// <summary>Judul kecil di atas panel split: warna host, nama, keluarkan dari split.</summary>
-    private FrameworkElement PaneHeader(TerminalSession s, bool active)
-    {
-        var remove = Ui.IconBtn("\uE738", L.T("Keluarkan dari split (tab tetap terbuka)"), () => M.RemoveFromSplit(s.Id), size: 10);
-        var row = Ui.Columns("Auto,*,Auto,Auto", 7,
-            new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(4), Background = Theme.Brush(s.Host.Color), VerticalAlignment = VerticalAlignment.Center },
-            Ui.Text(s.Title, 11.5, active ? FontWeights.SemiBold : FontWeights.Normal, active ? null : Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis),
-            M.Broadcast ? Ui.Icon("\uE95A", 10, Theme.Brush(Theme.Orange)) : null,
-            remove);
-        var b = Ui.Plain(row, () => M.Activate(s), new Thickness(10, 3, 6, 3));
-        b.Height = 26;
-        b.HorizontalAlignment = HorizontalAlignment.Stretch;
-        b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        b.VerticalAlignment = VerticalAlignment.Top;
-        b.CornerRadius = new CornerRadius(3, 3, 0, 0);
-        b.Background = active ? Theme.Brush(Theme.Accent, 0.1) : Theme.Ink(0.04);
-        return b;
-    }
-
     private void RenderContent()
     {
-        var home = M.ActiveSessionId == null;
+        var home = M.HomeShown;
         _terminals.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
         if (!home) SyncTerminals();
         _content.Visibility = home ? Visibility.Visible : Visibility.Collapsed;

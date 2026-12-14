@@ -99,6 +99,18 @@ public sealed partial class MainWindow : Window
         Add(VirtualKey.W, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, m.CloseActive);
         Add(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => m.OpenLocalTerminal());
         Add(VirtualKey.I, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => { if (m.ActiveSession is { IsLocal: false }) m.ToggleServerInfo(); });
+        // Workspace (terminal meneruskan pintasan yang sama lewat halaman xterm)
+        Add(VirtualKey.D, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => m.SplitActive(SplitAxis.Columns));
+        Add(VirtualKey.E, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => m.SplitActive(SplitAxis.Rows));
+        Add(VirtualKey.Enter, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, m.ToggleMaximizeActive);
+        Add(VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, m.ToggleBroadcast);
+        foreach (var (key, dir) in new[] { (VirtualKey.Left, "Left"), (VirtualKey.Right, "Right"), (VirtualKey.Up, "Up"), (VirtualKey.Down, "Down") })
+        {
+            // Alt+panah hanya ditangkap bila memang ada panel ke arah itu (kotak teks tetap menerima Alt+panah)
+            var k = new KeyboardAccelerator { Key = key, Modifiers = VirtualKeyModifiers.Menu };
+            k.Invoked += (s, e) => { if (App.Model.Phase == Phase.Main && m.MoveFocus(dir)) e.Handled = true; };
+            Root.KeyboardAccelerators.Add(k);
+        }
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control, () => m.CycleTab(1));
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => m.CycleTab(-1));
         for (int i = 0; i <= 9; i++)

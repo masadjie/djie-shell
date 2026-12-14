@@ -302,5 +302,8 @@
  "Username dan cara login yang bisa dipilih di banyak host.": "A username and login method you can pick on many hosts.",
  "Label (mis. Deploy kantor)": "Label (e.g. Office deploy)",
  "{} host memakai identitas ini dan ikut berubah saat disimpan.": "{} host(s) use this identity and will change when you save.",
- "Belum ada SSH key. Buat atau impor dulu di halaman Keychain.": "No SSH keys yet. Create or import one on the Keychain page first."
+ "Belum ada SSH key. Buat atau impor dulu di halaman Keychain.": "No SSH keys yet. Create or import one on the Keychain page first.",
+ "Ekspor CSV hasil yang aktif (grid yang terakhir diklik). Tiap grid juga punya tombol Ekspor CSV sendiri.": "Export the active result as CSV (the grid you clicked last). Each grid also has its own Export CSV button.",
+ "Tampilan hasil": "Results view",
+ "baris": "rows"
 }

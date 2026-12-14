@@ -177,10 +177,100 @@ fn dotted(t: &[Tok], mut i: usize) -> (Vec<String>, usize) {
 
 /// Referensi tabel dalam query: (database?, schema?, tabel).
 #[derive(Debug, Clone, PartialEq)]
-struct TableRef {
-    db: Option<String>,
-    schema: Option<String>,
-    name: String,
+pub(crate) struct TableRef {
+    pub db: Option<String>,
+    pub schema: Option<String>,
+    pub name: String,
+}
+
+/// Kata yang tidak mungkin alias tabel (`FROM t WHERE …`, `JOIN t ON …`).
+const NOT_ALIAS: &[&str] = &[
+    "where", "on", "join", "inner", "left", "right", "full", "outer", "cross", "natural", "group", "order", "having", "limit",
+    "offset", "union", "except", "intersect", "minus", "set", "values", "select", "with", "using", "as", "into", "output",
+    "returning", "fetch", "for", "window", "go", "when", "then", "pivot", "unpivot", "tablesample", "partition", "straight_join",
+    "lateral", "apply", "outer", "default", "top", "from", "update", "delete", "insert", "and", "or", "not",
+];
+
+/// Tabel yang disebut satu statement beserta aliasnya (untuk saran kolom): `FROM a x JOIN b AS y`, `UPDATE t`,
+/// `INSERT INTO t`, `DELETE FROM t`. Tabel temp (#t) ikut, CTE tidak.
+pub(crate) fn tables_with_alias(sql: &str) -> Vec<(TableRef, Option<String>)> {
+    let t = tokenize(&strip(sql));
+    let mut out = Vec::new();
+    let mut ctes: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        if (kw(&t[i], "with") || matches!(t[i], Tok::Punct(','))) && t.get(i + 2).is_some_and(|x| kw(x, "as")) {
+            if let Some(Tok::Word(w, _)) = t.get(i + 1) {
+                ctes.push(w.to_lowercase());
+            }
+        }
+        let takes = ["from", "join", "update", "into", "apply"].iter().any(|k| kw(&t[i], k))
+            || (kw(&t[i], "delete") && !t.get(i + 1).is_some_and(|x| kw(x, "from")));
+        if !takes {
+            i += 1;
+            continue;
+        }
+        // FROM a x, b y: ulangi setelah koma
+        let mut j = i + 1;
+        let mut end = i + 1;
+        loop {
+            let (parts, next) = dotted(&t, j);
+            let Some(name) = parts.last().filter(|n| !n.is_empty()).cloned() else { break };
+            if parts.len() == 1 && ["select", "set", "only", "lateral", "unnest"].iter().any(|k| name.eq_ignore_ascii_case(k)) {
+                break;
+            }
+            let mut k = next;
+            // Table hint SQL Server: t WITH (NOLOCK) / t (NOLOCK)
+            let mut alias = None;
+            if t.get(k).is_some_and(|x| kw(x, "as")) {
+                k += 1;
+            }
+            if let Some(Tok::Word(a, quoted)) = t.get(k) {
+                if *quoted || !NOT_ALIAS.iter().any(|w| a.eq_ignore_ascii_case(w)) {
+                    alias = Some(a.clone());
+                    k += 1;
+                }
+            }
+            if !ctes.contains(&name.to_lowercase()) {
+                let opt = |s: &String| (!s.is_empty()).then(|| s.clone());
+                let r = match parts.len() {
+                    1 => TableRef { db: None, schema: None, name },
+                    2 => TableRef { db: None, schema: opt(&parts[0]), name },
+                    n => TableRef { db: opt(&parts[n - 3]), schema: opt(&parts[n - 2]), name },
+                };
+                out.push((r, alias));
+            }
+            // Lewati hint (NOLOCK) / WITH (NOLOCK)
+            if t.get(k).is_some_and(|x| kw(x, "with")) && t.get(k + 1) == Some(&Tok::Punct('(')) {
+                k += 1;
+            }
+            if t.get(k) == Some(&Tok::Punct('(')) {
+                let mut d = 0;
+                while k < t.len() {
+                    match t[k] {
+                        Tok::Punct('(') => d += 1,
+                        Tok::Punct(')') => {
+                            d -= 1;
+                            if d == 0 {
+                                k += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+            }
+            end = k;
+            if t.get(k) == Some(&Tok::Punct(',')) && kw(&t[i], "from") {
+                j = k + 1;
+                continue;
+            }
+            break;
+        }
+        i = end.max(i + 1);
+    }
+    out
 }
 
 struct Parsed {
@@ -375,6 +465,31 @@ pub(crate) fn search(catalog: &HashMap<String, Vec<DbTable>>, word: &str, curren
             .then(a.database.to_lowercase().cmp(&b.database.to_lowercase()))
     });
     hits.into_iter().take(limit).map(|(_, h)| h).collect()
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn aliases() {
+        let r = tables_with_alias("select * from dbo.d_cc_group_cash_movement m, [x] join pos AS p on p.id = m.id where m.");
+        let names: Vec<(String, Option<String>)> = r.into_iter().map(|(t, a)| (t.name, a)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("d_cc_group_cash_movement".into(), Some("m".into())),
+                ("x".into(), None),
+                ("pos".into(), Some("p".into()))
+            ]
+        );
+        let r = tables_with_alias("update t set a = 1 where ");
+        assert_eq!(r[0].0.name, "t");
+        assert_eq!(r[0].1, None);
+        let r = tables_with_alias("select * from t with (nolock) where ");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].1, None);
+    }
 }
 
 #[cfg(test)]

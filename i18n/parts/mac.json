@@ -1071,5 +1071,10 @@
  "Username dan cara login yang bisa dipilih di banyak host.": "A username and login method you can pick on many hosts.",
  "Label (mis. Deploy kantor)": "Label (e.g. Office deploy)",
  "{} host memakai identitas ini dan ikut berubah saat disimpan.": "{} host(s) use this identity and will change when you save.",
- "Pilih identitas tersimpan atau isi username di bawah": "Pick a saved identity or enter a username below"
+ "Pilih identitas tersimpan atau isi username di bawah": "Pick a saved identity or enter a username below",
+ "Ekspor hasil yang aktif (grid yang terakhir diklik, bergaris biru). Tiap grid juga punya tombol Ekspor CSV sendiri.": "Export the active result (the grid you clicked last, marked in blue). Each grid also has its own Export CSV button.",
+ "Pilih semua (⌘A)": "Select all (⌘A)",
+ "Seret untuk mengubah lebar kolom, klik ganda untuk menyesuaikan isi": "Drag to resize the column, double-click to fit its contents",
+ "{} sel disalin": "{} cells copied",
+ "⌘⏎ menjalankan teks yang diblok": "⌘⏎ runs the selected text"
 }

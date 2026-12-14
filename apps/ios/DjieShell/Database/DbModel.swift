@@ -127,7 +127,14 @@ final class DbWorkspace: Identifiable {
 
     // Query
     var query = ""
-    var result: QueryResult?
+    /// Hasil tiap statement (multi-query), urut sesuai skrip.
+    var results: [StatementResult] = []
+    /// Lama seluruh skrip (ms).
+    var scriptMs: UInt64?
+    /// Naik setiap kali query dijalankan (tampilan hasil mulai dari awal).
+    var runSerial = 0
+    /// Hasil pertama yang berisi baris (atau hasil pertama).
+    var result: QueryResult? { (results.first { !$0.result.columns.isEmpty } ?? results.first)?.result }
     var history: [String] = []
 
     @ObservationIgnored private var session: DbSession?
@@ -243,22 +250,32 @@ final class DbWorkspace: Identifiable {
     func next() async { offset += UInt64(pageSize); await loadPage() }
     func prev() async { offset = offset >= UInt64(pageSize) ? offset - UInt64(pageSize) : 0; await loadPage() }
 
-    func run() async {
+    /// Jalankan `text` (teks yang diblok) atau seluruh isi editor. Semua statement dijalankan;
+    /// tiap statement punya hasilnya sendiri. Teks di editor tidak diubah.
+    func run(_ text: String? = nil) async {
         guard let session else { return }
-        let sql = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sql = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sql.isEmpty else { return }
         loading = true
         defer { loading = false }
         do {
-            let r = try await session.run(sql: sql)
+            let script = try await session.runScript(database: nil, sql: sql)
             withAnimation(.djie) {
-                result = r
-                error = nil
+                results = script.results
+                scriptMs = script.elapsedMs
+                runSerial += 1
+                error = script.error.map { e in script.errorIndex.map { L("Statement ke-{} gagal: {}", $0, e) } ?? e }
                 history.removeAll { $0 == sql }
                 history.insert(sql, at: 0)
                 if history.count > 30 { history.removeLast() }
             }
         } catch { fail(error) }
+    }
+
+    /// Saran kolom tabel yang disebut di query, untuk kata `word` di posisi `caret` (UTF-16).
+    func suggestColumns(caret: Int, word: String) async -> [ColumnHit] {
+        guard let session else { return [] }
+        return await session.columnSuggestions(sql: query, caret: UInt32(max(0, caret)), word: word, database: nil, limit: 30)
     }
 
     private func fail(_ e: Error) { withAnimation(.djie) { error = e.djieMessage } }

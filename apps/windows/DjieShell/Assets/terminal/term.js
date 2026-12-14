@@ -93,7 +93,9 @@
     const s = term.cols + 'x' + term.rows;
     if (s !== lastSize) { lastSize = s; post({ t: 'resize', cols: term.cols, rows: term.rows }); }
   };
-  new ResizeObserver(refit).observe(el);
+  // Ukuran berubah terus saat pemisah panel diseret / jendela diubah: fit & kirim cols×rows ke PTY setelah tenang 100 ms
+  let refitTimer = 0;
+  new ResizeObserver(() => { clearTimeout(refitTimer); refitTimer = setTimeout(refit, 100); }).observe(el);
 
   // ---- Autocomplete ----
   const ac = {
@@ -319,6 +321,10 @@
     if (e.ctrlKey && e.shiftKey && (e.key === 'L' || e.key === 'l')) { e.preventDefault(); post({ t: 'key', k: 'lock' }); return false; }
     if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) { e.preventDefault(); post({ t: 'key', k: 'split' }); return false; }
     if (e.ctrlKey && e.shiftKey && (e.key === 'B' || e.key === 'b')) { e.preventDefault(); post({ t: 'key', k: 'broadcast' }); return false; }
+    // Workspace: bagi ke bawah, maksimalkan panel, pindah fokus antar panel (Alt+panah)
+    if (e.ctrlKey && e.shiftKey && (e.key === 'E' || e.key === 'e')) { e.preventDefault(); post({ t: 'key', k: 'splitDown' }); return false; }
+    if (e.ctrlKey && e.shiftKey && e.key === 'Enter') { e.preventDefault(); post({ t: 'key', k: 'maximize' }); return false; }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) { e.preventDefault(); post({ t: 'key', k: 'pane' + e.key.slice(5) }); return false; }
     if (e.ctrlKey && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoom(1); return false; }
     if (e.ctrlKey && e.key === '-') { e.preventDefault(); zoom(-1); return false; }
     if (e.ctrlKey && e.key === '0') { e.preventDefault(); zoom(0); return false; }
@@ -331,7 +337,19 @@
     refit();
   }
 
-  term.onData((d) => { post({ t: 'in', d }); consume(d); });
+  // Broadcast aktif di panel ini: Enter (atau tempelan berisi baris baru) ditahan dulu — aplikasi memeriksa baris
+  // yang tampil di layar (termasuk perintah dari riwayat) dan meminta konfirmasi untuk perintah berisiko
+  let guard = false;
+  const lineAtCursor = () => {
+    const b = term.buffer.active;
+    let y = b.baseY + b.cursorY, s = '', line = b.getLine(y);
+    while (line) { s = line.translateToString(true) + s; if (!line.isWrapped) break; line = b.getLine(--y); }
+    return s;
+  };
+  term.onData((d) => {
+    if (guard && /[\r\n]/.test(d) && !isReply(d)) { post({ t: 'enter', d, line: lineAtCursor() }); return; }
+    post({ t: 'in', d }); consume(d);
+  });
   term.onTitleChange((s) => post({ t: 'title', s }));
   term.onScroll(() => { if (ac.items.length) render(); });
 
@@ -391,6 +409,8 @@
       case 'reset': term.reset(); reset(); sudo.lastCommand = ''; setSudo(null); break;
       case 'focus': term.focus(); refit(); break;
       case 'fit': refit(); break;
+      case 'guard': guard = !!m.on; break;
+      case 'consume': consume(m.d); break;
       case 'acceptAc': if (ac.items.length) accept(ac.index); break;
     }
   });

@@ -319,6 +319,16 @@ struct DbWorkspaceView: View {
     @State private var completionIndex = 0
     /// Kata yang saran-nya ditutup (Esc) atau baru dipilih: jangan tampilkan lagi untuk kata itu.
     @State private var dismissedWord = ""
+    /// Pilihan teks di editor: ada blok → hanya yang diblok yang dijalankan.
+    @State private var selection: TextSelection?
+    @State private var editorWidth: CGFloat = 0
+    /// Teks yang dijalankan setelah konfirmasi query ubah data (nil = seluruh isi editor).
+    @State private var pendingSql: String?
+    /// Saran kolom (setelah WHERE, SELECT, ON, alias., …).
+    @State private var columnHits: [ColumnHit] = []
+    @State private var columnTask: Task<Void, Never>?
+    /// Tampilan hasil multi-query: bertumpuk (seperti SSMS) atau tab.
+    @AppStorage("db.resultsStacked") private var stacked = true
 
     private var preset: DbPreset { DbPreset.find(ws.conn) }
 
@@ -439,6 +449,9 @@ struct DbWorkspaceView: View {
             if let r = ws.shownResult, !r.columns.isEmpty {
                 Button { ws.exportCSV() } label: { Label(L("Ekspor CSV"), systemImage: "square.and.arrow.down") }
                     .buttonStyle(SecondaryButtonStyle())
+                    .help(ws.tab == .sql && ws.results.count > 1
+                          ? L("Ekspor hasil yang aktif (grid yang terakhir diklik, bergaris biru). Tiap grid juga punya tombol Ekspor CSV sendiri.")
+                          : L("Ekspor CSV"))
             }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
@@ -586,10 +599,39 @@ struct DbWorkspaceView: View {
     // MARK: SQL
 
     private var sqlView: some View {
-        VSplitView {
-            editor.frame(minHeight: 120, idealHeight: 180)
-            results.frame(minHeight: 160)
+        VStack(spacing: 0) {
+            editor
+            Divider()
+            results.frame(maxHeight: .infinity)
         }
+    }
+
+    /// Tinggi editor mengikuti jumlah baris: minimal 3, maksimal 8 baris (lebih dari itu di-scroll).
+    /// Baris panjang yang terlipat ikut dihitung.
+    private var editorHeight: CGFloat {
+        let cols = editorWidth > 60 ? max(10, Int((editorWidth - 26) / 7.85)) : Int.max
+        var lines = 0
+        for line in ws.query.split(separator: "\n", omittingEmptySubsequences: false) {
+            lines += max(1, Int((Double(line.count) / Double(cols)).rounded(.up)))
+        }
+        return CGFloat(min(max(lines, 3), 8)) * 16 + 18
+    }
+
+    /// Teks yang diblok di editor (nil = tidak ada blok → seluruh isi editor yang dijalankan).
+    private var selectedSql: String? {
+        guard let sel = selection, case .selection(let range) = sel.indices, !range.isEmpty,
+              range.lowerBound >= ws.query.startIndex, range.upperBound <= ws.query.endIndex else { return nil }
+        let t = String(ws.query[range])
+        return t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : t
+    }
+
+    /// Posisi kursor di editor (akhir teks bila tidak diketahui).
+    private var caretIndex: String.Index {
+        if let sel = selection, case .selection(let r) = sel.indices,
+           r.lowerBound >= ws.query.startIndex, r.upperBound <= ws.query.endIndex {
+            return r.upperBound
+        }
+        return ws.query.endIndex
     }
 
     @ViewBuilder private var errorBar: some View {
@@ -610,7 +652,8 @@ struct DbWorkspaceView: View {
                 sqlTargetNotes
             }
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $ws.query)
+                // Seperti SSMS: semua baris tetap di editor dan teksnya tidak berubah setelah Jalankan
+                TextEditor(text: $ws.query, selection: $selection)
                     .font(.system(size: 13, design: .monospaced))
                     .scrollContentBackground(.hidden)
                     .padding(8)
@@ -625,12 +668,15 @@ struct DbWorkspaceView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .frame(height: editorHeight)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { editorWidth = $0 }
+            .animation(.djieSnappy, value: editorHeight)
             .overlay(alignment: .bottomLeading) {
-                if ws.usesSqlTarget || !completionHits.isEmpty {
-                    tableCompletions
-                        .alignmentGuide(.bottom) { $0[.top] - 2 }
-                        .padding(.leading, 14)
+                Group {
+                    if !completionHits.isEmpty { tableCompletions } else if !columnHits.isEmpty { columnCompletions }
                 }
+                .alignmentGuide(.bottom) { $0[.top] - 2 }
+                .padding(.leading, 14)
             }
             .zIndex(2)
             HStack(spacing: 8) {
@@ -649,7 +695,7 @@ struct DbWorkspaceView: View {
                     Label(db, systemImage: "cylinder").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(ws.conn.engine.isSQL ? L("⌘⏎ untuk menjalankan") : L("Satu perintah per baris"))
+                Text(ws.conn.engine.isSQL ? (selectedSql != nil ? L("⌘⏎ menjalankan teks yang diblok") : L("⌘⏎ untuk menjalankan")) : L("Satu perintah per baris"))
                     .font(.caption).foregroundStyle(.tertiary)
                 Button {
                     runSql()
@@ -669,6 +715,7 @@ struct DbWorkspaceView: View {
         .background(Theme.bg)
         .onChange(of: ws.query) {
             completionIndex = 0
+            updateColumns()
             guard ws.usesSqlTarget else { return }
             // Deteksi target setelah user berhenti mengetik sebentar
             adviceTask?.cancel()
@@ -678,7 +725,7 @@ struct DbWorkspaceView: View {
             }
         }
         .alert(L("Jalankan query yang mengubah data?"), isPresented: Binding(get: { confirmWriteDb != nil }, set: { if !$0 { confirmWriteDb = nil } })) {
-            Button(L("Jalankan"), role: .destructive) { Task { await ws.run() } }
+            Button(L("Jalankan"), role: .destructive) { let sql = pendingSql; Task { await ws.run(sql) } }
             Button(L("Batal"), role: .cancel) {}
         } message: {
             Text(L("Koneksi: {}\nDatabase: {}\n\nQuery ini bisa mengubah atau menghapus data. Pastikan targetnya benar.", ws.conn.title, confirmWriteDb ?? ""))
@@ -686,12 +733,15 @@ struct DbWorkspaceView: View {
     }
 
     /// Jalankan query tab SQL. SQL Server: deteksi target terbaru, lalu konfirmasi untuk query yang mengubah data.
+    /// Ada teks yang diblok → hanya itu yang dijalankan; tidak ada → seluruh isi editor. Teks di editor tidak diubah.
     private func runSql() {
-        guard ws.usesSqlTarget else { Task { await ws.run() }; return }
+        let sql = selectedSql
+        guard ws.usesSqlTarget else { Task { await ws.run(sql) }; return }
         adviceTask?.cancel()
         ws.updateAdvice()
         guard let db = ws.sqlTarget, !ws.running else { return }
         if let a = ws.advice, a.isWrite {
+            pendingSql = sql
             if a.action == .explicit, let q = a.database, q.caseInsensitiveCompare(db) != .orderedSame {
                 confirmWriteDb = L("{} (ditulis di query)", q)
             } else {
@@ -699,7 +749,7 @@ struct DbWorkspaceView: View {
             }
             return
         }
-        Task { await ws.run() }
+        Task { await ws.run(sql) }
     }
 
     /// Dropdown "Database" (bisa dicari) + status target.
@@ -907,6 +957,15 @@ struct DbWorkspaceView: View {
     /// Tombol keyboard di editor saat daftar saran tampil.
     private func completionKey(_ key: KeyEquivalent) -> KeyPress.Result {
         let hits = completionHits
+        if hits.isEmpty, !columnHits.isEmpty {
+            switch key {
+            case .downArrow: completionIndex = min(completionIndex + 1, columnHits.count - 1)
+            case .upArrow: completionIndex = max(completionIndex - 1, 0)
+            case .escape: dismissedWord = wordAtCaret; columnHits = []
+            default: pickColumn(columnHits[min(completionIndex, columnHits.count - 1)])
+            }
+            return .handled
+        }
         guard !hits.isEmpty else { return .ignored }
         switch key {
         case .downArrow: completionIndex = min(completionIndex + 1, hits.count - 1)
@@ -917,35 +976,218 @@ struct DbWorkspaceView: View {
         return .handled
     }
 
+    // MARK: Saran kolom
+
+    private static let columnWords: Set<String> = [
+        "select", "where", "and", "or", "on", "set", "by", "having", "when", "then", "else", "not", "distinct", "top", "case",
+        "between", "in", "like", "is", "returning", "output",
+    ]
+
+    /// Teks sebelum kata yang diketik berada di tempat nama kolom? Kata kunci/tanda baca terakhir
+    /// (WHERE, AND, ON, SELECT, koma, =, (, …) menentukan; setelah `alias.` selalu ya.
+    static func columnContext(_ before: String, afterDot: Bool) -> Bool {
+        if afterDot { return true }
+        let chars = Array(before)
+        var i = chars.count
+        while i > 0, chars[i - 1].isWhitespace { i -= 1 }
+        guard i > 0 else { return false }
+        if ",(=<>+-*/".contains(chars[i - 1]) { return true }
+        let end = i
+        while i > 0, chars[i - 1].isLetter || chars[i - 1].isNumber || chars[i - 1] == "_" { i -= 1 }
+        return columnWords.contains(String(chars[i..<end]).lowercased())
+    }
+
+    private static func isWordChar(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+
+    /// Kata yang sedang diketik tepat sebelum kursor.
+    private var wordAtCaret: String {
+        let caret = caretIndex
+        return String(ws.query[..<caret].reversed().prefix(while: Self.isWordChar).reversed())
+    }
+
+    /// Hitung saran kolom untuk posisi kursor (sebentar setelah berhenti mengetik).
+    private func updateColumns() {
+        columnTask?.cancel()
+        guard ws.conn.engine.isSQL else { columnHits = []; return }
+        columnTask = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let text = ws.query
+            let caret = caretIndex
+            let word = wordAtCaret
+            let start = text.index(caret, offsetBy: -word.count)
+            let prefix = String(text[..<start])
+            let dot = prefix.hasSuffix(".")
+            // Tempat nama tabel: ditangani daftar tabel
+            var tablePrefix = prefix
+            if dot {
+                tablePrefix.removeLast()
+                while let c = tablePrefix.last, c.isLetter || c.isNumber || "_[]`\"".contains(c) { tablePrefix.removeLast() }
+            }
+            guard word != dismissedWord, !Self.tableContext(tablePrefix),
+                  Self.columnContext(prefix, afterDot: dot), !word.isEmpty || dot else {
+                columnHits = []
+                return
+            }
+            let caretU16 = text.utf16.distance(from: text.startIndex, to: caret)
+            let hits = await ws.suggestColumns(caret: caretU16, word: word)
+            guard !Task.isCancelled, ws.query == text else { return }
+            columnHits = hits.count == 1 && hits[0].name.caseInsensitiveCompare(word) == .orderedSame ? [] : hits
+            completionIndex = 0
+        }
+    }
+
+    private func pickColumn(_ h: ColumnHit) {
+        let text = ws.query
+        let caret = caretIndex
+        let word = wordAtCaret
+        let start = text.index(caret, offsetBy: -word.count)
+        var t = text
+        t.replaceSubrange(start..<caret, with: h.name)
+        let offset = t.distance(from: t.startIndex, to: t.index(t.startIndex, offsetBy: text.distance(from: text.startIndex, to: start) + h.name.count))
+        ws.query = t
+        selection = TextSelection(insertionPoint: t.index(t.startIndex, offsetBy: offset))
+        dismissedWord = h.name
+        columnHits = []
+        completionIndex = 0
+    }
+
+    /// Daftar saran kolom di bawah editor: nama, tipe data, tabel asal.
+    @ViewBuilder private var columnCompletions: some View {
+        let hits = columnHits
+        let sel = min(completionIndex, max(0, hits.count - 1))
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 1) {
+                        ForEach(Array(hits.enumerated()), id: \.offset) { i, h in
+                            HStack(spacing: 8) {
+                                RoundedRectangle(cornerRadius: 1).fill(i == sel ? Theme.accent : .clear).frame(width: 2, height: 16)
+                                Image(systemName: "line.3.horizontal").font(.system(size: 10)).foregroundStyle(Theme.accent2)
+                                Text(h.name).font(.system(size: 12.5, weight: .medium, design: .monospaced)).lineLimit(1)
+                                if !h.dataType.isEmpty {
+                                    Text(h.dataType).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                Text(h.alias.map { "\(h.table) \($0)" } ?? h.table)
+                                    .font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 5)
+                            .background(i == sel ? Theme.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                            .id(i)
+                            .onTapGesture { pickColumn(h) }
+                        }
+                    }
+                    .padding(4)
+                }
+                .onChange(of: sel) { proxy.scrollTo(sel) }
+            }
+            Divider()
+            Text(L("Tab / ⏎ pilih · ↑↓ pindah · Esc tutup"))
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+        }
+        .frame(width: 400)
+        .frame(maxHeight: 280)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.ink.opacity(0.12)))
+        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+        .transition(.opacity)
+    }
+
+    // MARK: Hasil
+
+    /// "Query berhasil dijalankan · 1.320 baris · 126 ms · 2 hasil".
+    private var statusText: String {
+        let rows = ws.results.reduce(0) { $0 + $1.result.rows.count }
+        var parts = [ws.error == nil ? L("Query berhasil dijalankan") : L("Query selesai dengan error")]
+        if ws.results.contains(where: { !$0.result.columns.isEmpty }) {
+            parts.append(L10n.shared.english ? "\(rows.formatted()) rows" : "\(rows.formatted()) baris")
+        } else if let n = ws.results.compactMap({ $0.result.affected }).reduce(nil as UInt64?, { ($0 ?? 0) + $1 }) {
+            parts.append(L("{} baris terpengaruh", n))
+        }
+        if let ms = ws.scriptMs { parts.append("\(ms) ms") }
+        if ws.results.count > 1 { parts.append(L("{} hasil", ws.results.count)) }
+        return parts.joined(separator: " · ")
+    }
+
     private var results: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                if let e = ws.error {
-                    Label(e, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12)).foregroundStyle(.orange).lineLimit(2).textSelection(.enabled)
-                } else if let r = ws.result {
-                    Text(r.columns.isEmpty
-                         ? (r.affected.map { L("✓ {} baris terpengaruh", $0) } ?? L("✓ Selesai"))
-                         : (L10n.shared.english ? "\(r.rows.count) rows" : "\(r.rows.count) baris") + (r.truncated ? " " + L("(dipotong)") : ""))
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(L("· {} ms", r.elapsedMs)).font(.system(size: 12)).foregroundStyle(.secondary)
-                } else {
+                if ws.running {
+                    ProgressView().controlSize(.small)
+                    Text(L("Menjalankan…")).font(.system(size: 12)).foregroundStyle(.secondary)
+                } else if !ws.results.isEmpty {
+                    Image(systemName: ws.error == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(ws.error == nil ? Color(hex: "#4ADE80") : .orange)
+                    Text(statusText).font(.system(size: 12, weight: .semibold))
+                } else if ws.error == nil {
                     Text(L("Tulis query lalu tekan Jalankan")).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if ws.results.count > 1 {
+                    Text(L("Tampilan hasil:")).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Picker("", selection: $stacked) {
+                        Text(L("Bertumpuk")).tag(true)
+                        Text(L("Tab")).tag(false)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 12).padding(.vertical, 7)
             .background(Theme.panel)
+            if let e = ws.error {
+                Label(e, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12)).foregroundStyle(.orange).lineLimit(4).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.08))
+            }
             Divider()
-            if let r = ws.result, !r.columns.isEmpty {
-                ResultGrid(result: r).id(r.columns.joined() + "\(r.rows.count)\(r.elapsedMs)")
-                    .transition(.opacity)
-            } else {
+            if ws.results.isEmpty {
                 Color.clear
+            } else if stacked || ws.results.count == 1 {
+                StackedResults(ws: ws).id(ws.runSerial)
+            } else {
+                resultTabs
             }
         }
-        .animation(.djie, value: ws.result?.elapsedMs)
+        .animation(.djie, value: ws.runSerial)
         .animation(.djie, value: ws.error)
+    }
+
+    /// Mode Tab: satu hasil tampil, pindah lewat tombol "Hasil 1 · 10 baris".
+    private var resultTabs: some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(ws.results.indices, id: \.self) { i in
+                        let on = i == ws.resultIndex
+                        Button { ws.resultIndex = i } label: {
+                            Text(L("Hasil {}", i + 1) + " · " + dbResultSummary(ws.results[i].result))
+                                .font(.system(size: 11.5, weight: on ? .semibold : .regular))
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .foregroundStyle(on ? .primary : .secondary)
+                                .background(Theme.accent.opacity(on ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+            }
+            Divider()
+            if let r = ws.result {
+                if r.columns.isEmpty {
+                    Text(dbResultSummary(r)).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ResultGrid(result: r).id("tab\(ws.resultIndex)-\(ws.runSerial)")
+                }
+            }
+        }
     }
 }
 
@@ -1093,7 +1335,8 @@ private struct DbTree: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
-                TextField(ws.conn.engine == .redis ? L("Cari key…") : L("Cari tabel…"), text: $filter).textFieldStyle(.plain).font(.system(size: 12))
+                TextField(ws.conn.engine == .redis ? L("Cari key…") : ws.conn.engine.isSQL && !ws.objectFolders.isEmpty ? L("Cari tabel, view, SP...") : L("Cari tabel…"),
+                          text: $filter).textFieldStyle(.plain).font(.system(size: 12))
                 if !filter.isEmpty {
                     Button { filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }.buttonStyle(.plain)
                 }
@@ -1152,7 +1395,11 @@ private struct DbTree: View {
                   active: ws.activeDatabase == db, system: system,
                   onToggle: { Task { await ws.toggle(db) } },
                   onSelect: { Task { await ws.selectDatabase(db) } })
-        if open {
+        if open, ws.conn.engine.isSQL, !ws.objectFolders.isEmpty {
+            // Dikelompokkan seperti SSMS: Tables, Views, Programmability, …
+            DbObjectFolders(ws: ws, db: db, filter: filter)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        } else if open {
             ForEach(tables, id: \.name) { t in
                 TableRow(table: t, engine: ws.conn.engine,
                          selected: ws.selectedDb == db && ws.selectedTable?.name == t.name && ws.selectedTable?.schema == t.schema) {
@@ -1418,101 +1665,6 @@ private struct DbTileStyle: ButtonStyle {
 }
 
 /// Tabel hasil: header tetap, gulir dua arah, NULL ditampilkan miring, klik ganda menyalin nilai.
-struct ResultGrid: View {
-    let result: QueryResult
-    var rowOffset = 0
-    /// Kolom yang nilainya disorot sebagai badge (mis. "Kunci" di tab Struktur).
-    var highlightColumn: String? = nil
-    @State private var copied: String?
-
-    private var widths: [CGFloat] {
-        result.columns.enumerated().map { i, name in
-            if name == highlightColumn { return 112 }
-            let sample = result.rows.prefix(60).map { ($0[safe: i] ?? nil)?.count ?? 4 }.max() ?? 4
-            return min(360, max(70, CGFloat(max(name.count, sample)) * 7.4 + 22))
-        }
-    }
-
-    var body: some View {
-        let w = widths
-        ScrollView([.horizontal, .vertical]) {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                SwiftUI.Section {
-                    ForEach(result.rows.indices, id: \.self) { r in
-                        HStack(spacing: 0) {
-                            Text("\(rowOffset + r + 1)").font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.tertiary)
-                                .frame(width: 44, alignment: .trailing).padding(.trailing, 8)
-                            ForEach(result.columns.indices, id: \.self) { c in
-                                if result.columns[c] == highlightColumn {
-                                    keyCell(result.rows[r][safe: c] ?? nil).frame(width: w[c], alignment: .leading)
-                                } else {
-                                    cell(result.rows[r][safe: c] ?? nil).frame(width: w[c], alignment: .leading)
-                                }
-                            }
-                        }
-                        .frame(height: 26)
-                        .background(r % 2 == 1 ? Theme.ink.opacity(0.025) : .clear)
-                    }
-                } header: {
-                    HStack(spacing: 0) {
-                        Text("#").frame(width: 44, alignment: .trailing).padding(.trailing, 8).foregroundStyle(.tertiary)
-                        ForEach(result.columns.indices, id: \.self) { c in
-                            Text(result.columns[c]).lineLimit(1).frame(width: w[c], alignment: .leading).padding(.leading, 8)
-                        }
-                    }
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .frame(height: 28)
-                    .background(.bar)
-                    .overlay(alignment: .bottom) { Divider() }
-                }
-            }
-        }
-        .background(Theme.bg)
-        .overlay(alignment: .bottom) {
-            if let copied {
-                Text(L("Disalin: {}", copied.prefix(40)))
-                    .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.ultraThickMaterial, in: Capsule()).padding(10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.djie, value: copied)
-    }
-
-    @ViewBuilder private func keyCell(_ v: String?) -> some View {
-        let key = v ?? ""
-        let color: Color = key == "PRI" ? Color(hex: "#F59E0B") : key == "UNI" ? Theme.accent3 : Theme.accent2
-        HStack {
-            if !key.isEmpty {
-                Label(key == "PRI" ? "PRIMARY" : key == "UNI" ? "UNIQUE" : key == "MUL" ? "INDEX" : key, systemImage: "key.fill")
-                    .font(.system(size: 10, weight: .bold)).foregroundStyle(color)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(color.opacity(0.14), in: Capsule())
-            }
-        }
-        .padding(.leading, 8)
-    }
-
-    private func cell(_ v: String?) -> some View {
-        Group {
-            if let v {
-                Text(v.replacingOccurrences(of: "\n", with: " ⏎ ")).lineLimit(1).truncationMode(.tail)
-            } else {
-                Text("NULL").italic().foregroundStyle(.tertiary)
-            }
-        }
-        .font(.system(size: 12, design: .monospaced))
-        .padding(.leading, 8)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(v ?? "", forType: .string)
-            copied = v ?? "NULL"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { if copied == (v ?? "NULL") { copied = nil } }
-        }
-    }
-}
-
 extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }

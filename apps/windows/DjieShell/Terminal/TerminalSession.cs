@@ -50,7 +50,7 @@ internal sealed class TerminalSession
         ThemeId = host.TerminalTheme;
         _dq = DispatcherQueue.GetForCurrentThread();
         View = new WebView2 { DefaultBackgroundColor = Theme.Hex(TerminalThemes.Get(ThemeId).Bg) };
-        // Klik / fokus di panel split menjadikannya tab aktif
+        // Klik / fokus di panel workspace menjadikannya panel yang fokus
         View.GotFocus += (s, e) => _model.FocusPane(Id);
         _ = InitAsync();
     }
@@ -97,6 +97,7 @@ internal sealed class TerminalSession
                 _rows = m.GetProperty("rows").GetInt32();
                 PushTheme();
                 PushConfig();
+                Post(new { t = "guard", on = Guard });
                 Start();
                 break;
             case "in":
@@ -133,6 +134,10 @@ internal sealed class TerminalSession
                 break;
             case "key":
                 _model.HandleTerminalShortcut(m.GetProperty("k").GetString() ?? "");
+                break;
+            case "enter":
+                // Broadcast aktif: Enter ditahan halaman terminal; diperiksa dulu (perintah berisiko → konfirmasi)
+                _ = _model.GuardedEnter(this, m.GetProperty("line").GetString() ?? "", m.GetProperty("d").GetString() ?? "");
                 break;
             case "sudoFill":
                 // Password tersimpan ditulis langsung ke shell sesi ini saja: tidak lewat halaman terminal, riwayat, atau broadcast
@@ -227,6 +232,23 @@ internal sealed class TerminalSession
 
     /// <summary>Kirim teks seolah diketik (snippet) — ikut dilacak autocomplete.</summary>
     public void Send(string text) => Post(new { t = "input", d = text });
+
+    /// <summary>Panel ini ikut broadcast: halaman terminal menahan Enter untuk diperiksa (<see cref="AppModel.GuardedEnter"/>).</summary>
+    public bool Guard { get; private set; }
+
+    public void SetGuard(bool on)
+    {
+        if (Guard == on) return;
+        Guard = on;
+        Post(new { t = "guard", on });
+    }
+
+    /// <summary>Kirim ketikan yang tadi ditahan: ke shell sesi ini + pelacak autocomplete/riwayat halaman.</summary>
+    public void SendHeld(string data)
+    {
+        _pty?.Write(data);
+        Post(new { t = "consume", d = data });
+    }
 
     /// <summary>Tulis langsung ke shell (dipakai broadcast; tidak diteruskan lagi).
     /// Bila shell belum siap, ketikan ditahan lalu dikirim begitu shell mengirim output pertama.</summary>
