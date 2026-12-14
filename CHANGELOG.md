@@ -8,6 +8,8 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
+## [0.5.8] — 2026-12-14
+
 ### Baru
 - **Identitas login yang bisa dipakai banyak host** (seperti Identity di Termius): simpan label, username, dan password atau SSH key sekali di **Keychain → Identitas**, lalu pilih di bagian Credentials saat menambah atau mengedit host. Ganti password di identitas, semua host yang memakainya ikut berubah, juga di perangkat lain yang tersinkron. Identitas baru bisa dibuat langsung dari editor host dan terisi dari yang sudah diketik. Menghapus identitas tidak memutus host: host tetap login dengan username dan kredensial terakhirnya. Ide dari [@arifjsn](https://github.com/arifjsn) ([#15](https://github.com/masadjie/djie-shell/issues/15)) (core, macOS, Windows & Linux)
 - **🪟 Workspace terminal** — beberapa sesi SSH dan terminal lokal ditata dalam satu tab dengan panel terbagi. Buka lewat **+ → Workspace baru**; klik dua kali judul tab untuk ganti nama. Panel bisa dibagi kanan/bawah tanpa batas jumlah, dengan preset cepat 1, 2 kolom, 2 baris, 2×2, dan 3 kolom. Pemisah antar panel bisa diseret (minimal ~200 px per panel, klik dua kali untuk menyamakan). Panel kosong menampilkan pemilih host dengan kotak cari plus PowerShell & CMD. Header tiap panel menampilkan nama host, "ssh, user", titik status, serta tombol Broadcast, Maksimalkan, dan Tutup; panel yang fokus diberi garis sorot. Satu host boleh dibuka di dua panel sebagai sesi terpisah (Windows)

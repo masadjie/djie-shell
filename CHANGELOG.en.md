@@ -8,6 +8,8 @@ Indonesian version: [CHANGELOG.md](CHANGELOG.md) · Latest download: [Releases](
 
 ## [Unreleased]
 
+## [0.5.8] — 2026-12-14
+
 ### New
 - **Login identities shared by many hosts** (like Identities in Termius): save a label, username, and password or SSH key once under **Keychain → Identities**, then pick it under Credentials when adding or editing a host. Change the password in the identity and every host that uses it follows, on other synced devices too. A new identity can be created straight from the host editor, prefilled with what you already typed. Deleting an identity does not break its hosts: they keep logging in with their last username and credentials. Idea by [@arifjsn](https://github.com/arifjsn) ([#15](https://github.com/masadjie/djie-shell/issues/15)) (core, macOS, Windows & Linux)
 - **🪟 Terminal Workspace** — arrange several SSH sessions and local terminals in one tab with split panes. Open it from **+ → New workspace**; double-click the tab title to rename it. Panes split right/down with no fixed limit, with quick presets for 1, 2 columns, 2 rows, 2×2, and 3 columns. Dividers can be dragged (at least ~200 px per pane, double-click to even out). An empty pane shows a host picker with search plus PowerShell & CMD. Each pane header shows the host name, "ssh, user", a status dot, and Broadcast, Maximize, and Close buttons; the focused pane is highlighted. The same host can be open in two panes as separate sessions (Windows)
