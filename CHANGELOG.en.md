@@ -11,8 +11,8 @@ Indonesian version: [CHANGELOG.md](CHANGELOG.md) · Latest download: [Releases](
 ## [0.5.9] — 2026-12-16
 
 ### New
-- **Manage host groups.** Hover a group title on the Hosts page (or right-click it) to rename or delete the group. Renaming to another group's name merges the two after you confirm. Deleting a group keeps its hosts; they move to HOSTS. Right-click a host → Move to group to move it. The Group field in the host form suggests existing groups so a typo doesn't create a duplicate. (macOS, Windows, Linux)
-- **Collapse groups.** Click a group title on the Hosts page to collapse or expand its hosts, including the HOSTS section. The group menu has Expand all and Collapse all. The state is remembered per device. While searching, groups with matches are always open. (macOS, Windows, Linux)
+- **Manage host groups.** Hover a group title on the Hosts page (or right-click it) to rename or delete the group. Renaming to another group's name merges the two after you confirm. Deleting a group keeps its hosts; they move to HOSTS. Right-click a host → Move to group to move it. The Group field in the host form suggests existing groups so a typo doesn't create a duplicate. Contributed by [@dimasardnsyh](https://github.com/dimasardnsyh) ([#16](https://github.com/masadjie/djie-shell/pull/16)). (macOS, Windows, Linux)
+- **Collapse groups.** Click a group title on the Hosts page to collapse or expand its hosts, including the HOSTS section. The group menu has Expand all and Collapse all. The state is remembered per device. While searching, groups with matches are always open. Contributed by [@dimasardnsyh](https://github.com/dimasardnsyh) ([#16](https://github.com/masadjie/djie-shell/pull/16)). (macOS, Windows, Linux)
 
 ## [0.5.8] — 2026-12-14
 
