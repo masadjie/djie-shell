@@ -65,6 +65,9 @@ const CSS: &str = r#"
 .djie-current-release { box-shadow: inset 3px 0 alpha(#3FD0B4, .7); }
 .djie-chip.online { background: alpha(#4ADE80, .18); color: #22A85A; }
 .djie-group { font-weight: 700; font-size: 12px; letter-spacing: 1px; opacity: .55; margin-top: 8px; }
+.djie-group-menu > button { min-height: 20px; min-width: 22px; padding: 0 4px; opacity: .7; }
+.djie-group-chevron { opacity: .55; margin-bottom: 1px; -gtk-icon-size: 12px; transition: -gtk-icon-transform 180ms ease-out; }
+.djie-group-chevron.collapsed { -gtk-icon-transform: rotate(-90deg); }
 .djie-mono { font-family: monospace; }
 .djie-pubkey { font-family: monospace; font-size: 11px; padding: 10px; border-radius: 10px; background: alpha(@view_fg_color, .06); }
 .djie-swatch { padding: 2px; min-width: 22px; min-height: 22px; border-radius: 99px; border: 2px solid transparent; }

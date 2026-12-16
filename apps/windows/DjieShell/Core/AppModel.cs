@@ -57,6 +57,8 @@ internal sealed class AppModel
     public Phase Phase { get; private set; }
     public Section Section { get; private set; } = Section.Hosts;
     public Host[] Hosts { get; private set; } = [];
+    /// <summary>Nama grup host pribadi yang dipakai, urut abjad (tanpa grup host tim).</summary>
+    public string[] Groups { get; private set; } = [];
     public SshKey[] Keys { get; private set; } = [];
     /// <summary>Identitas login (username + password / key) yang bisa dipakai banyak host.</summary>
     public Credential[] Credentials { get; private set; } = [];
@@ -481,7 +483,7 @@ internal sealed class AppModel
         ActiveSessionId = null;
         ActiveWorkspaceId = null;
         _vault = null;
-        Hosts = []; Keys = []; Credentials = []; Snippets = []; Forwards = []; Logs = []; Databases = [];
+        Hosts = []; Groups = []; Keys = []; Credentials = []; Snippets = []; Forwards = []; Logs = []; Databases = [];
         Teams = []; TeamKeys = []; TeamInvites = []; TeamError = null;
         _teamTimer?.Stop();
         DbWorkspace = null;
@@ -543,6 +545,7 @@ internal sealed class AppModel
         Teams = _vault.Teams();
         // Host tim ikut tampil di daftar host (read-only)
         Hosts = [.. _vault.Hosts(), .. _vault.TeamHosts()];
+        Groups = [.. _vault.HostGroups()];
         TeamKeys = _vault.TeamKeys();
         Keys = _vault.Keys();
         Credentials = _vault.Credentials();
@@ -760,6 +763,33 @@ internal sealed class AppModel
         Selection.Remove(host.Id);
         if (EditingHost?.Id == host.Id) Edit(null);
         DataChanged();
+    }
+
+    // MARK: Grup host (hanya field Group host yang berubah; ikut sync per host)
+
+    /// <summary>Grup lain yang sudah memakai nama ini (huruf besar/kecil diabaikan), selain <paramref name="except"/>.</summary>
+    public string? GroupNamed(string name, string? except = null) =>
+        Groups.FirstOrDefault(g => g == name.Trim() && g != except)
+        ?? Groups.FirstOrDefault(g => string.Equals(g, name.Trim(), StringComparison.OrdinalIgnoreCase) && g != except);
+
+    public bool RenameGroup(string old, string name)
+    {
+        try { _vault?.RenameGroup(old, name); DataChanged(); return true; }
+        catch (Exception e) { Flash(Errors.Text(e)); return false; }
+    }
+
+    public void DeleteGroup(string name)
+    {
+        try { _vault?.DeleteGroup(name); DataChanged(); }
+        catch (Exception e) { Flash(Errors.Text(e)); }
+    }
+
+    public void MoveToGroup(IEnumerable<string> hostIds, string? group)
+    {
+        var ids = hostIds.Where(id => HostById(id) is { } h && !h.IsTeam()).ToArray();
+        if (ids.Length == 0) return;
+        try { _vault?.MoveHostsToGroup(ids, string.IsNullOrWhiteSpace(group) ? null : group.Trim()); DataChanged(); }
+        catch (Exception e) { Flash(Errors.Text(e)); }
     }
 
     public Host? HostById(string? id) => id == null ? null : Hosts.FirstOrDefault(h => h.Id == id);

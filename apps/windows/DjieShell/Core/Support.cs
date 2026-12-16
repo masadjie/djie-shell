@@ -76,6 +76,10 @@ internal static class Settings
 
     public static double? Num(string key) => All.TryGetValue(key, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
 
+    public static string[] List(string key) =>
+        All.TryGetValue(key, out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray() : [];
+
     public static string? Str(string key) => All.TryGetValue(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     public static void Set(string key, object? value)
@@ -88,6 +92,7 @@ internal static class Settings
     public const string Appearance = "appearance";        // system | light | dark
     public const string HideAddresses = "hideAddresses";
     public const string HostLayout = "hostLayout";        // grid | list
+    public const string CollapsedGroups = "hosts.collapsedGroups";  // grup host yang ditutup ("" = bagian HOSTS), per perangkat
     public const string Autocomplete = "terminal.autocomplete";
     public const string TerminalTheme = "terminal.defaultTheme";  // tema bawaan untuk host bertema "Otomatis"
     public const string TerminalFontSize = "terminal.fontSize";

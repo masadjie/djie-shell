@@ -127,7 +127,8 @@ struct HostEditor: View {
     private func save(connect: Bool) {
         h.hostname = h.hostname.trimmingCharacters(in: .whitespaces)
         h.tags = tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if h.group?.trimmingCharacters(in: .whitespaces).isEmpty == true { h.group = nil }
+        // Nama yang sama dengan grup yang ada (beda huruf besar/kecil) memakai penulisan grup itu: tidak ada grup dobel.
+        if let g = h.group?.trimmingCharacters(in: .whitespaces) { h.group = g.isEmpty ? nil : (model.groupNamed(g) ?? g) }
         guard let saved = model.save(h) else { return }
         model.editingHost = nil
         model.flash(isNew ? L("Host “{}” ditambahkan", saved.title) : L("Perubahan disimpan"))
@@ -170,9 +171,15 @@ struct HostEditor: View {
         EditorCard(L("General")) {
             FieldRow(icon: "textformat") { TextField(L("Label"), text: $h.label).textFieldStyle(.plain) }
             FieldRow(icon: "square.stack.3d.up") {
-                TextField(L("Grup"), text: Binding(get: { h.group ?? "" }, set: { h.group = $0 }))
+                // Autocomplete dari grup yang ada; nama baru tetap boleh diketik.
+                let groups = model.groups
+                let typed = (h.group ?? "").trimmingCharacters(in: .whitespaces)
+                let matches = typed.isEmpty ? groups : groups.filter { $0.localizedCaseInsensitiveContains(typed) && $0 != typed }
+                TextField(L("Grup (pilih atau ketik nama baru)"), text: Binding(get: { h.group ?? "" }, set: { h.group = $0 }))
                     .textFieldStyle(.plain)
-                let groups = Set(model.ownHosts.compactMap(\.group)).sorted()
+                    .textInputSuggestions {
+                        ForEach(matches, id: \.self) { g in Text(g).textInputCompletion(g) }
+                    }
                 if !groups.isEmpty {
                     Menu {
                         ForEach(groups, id: \.self) { g in Button(g) { h.group = g } }

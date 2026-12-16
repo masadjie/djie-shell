@@ -103,6 +103,77 @@ impl Vault {
         self.persist(&data)
     }
 
+    // ---- Grup host ----
+    // Grup hanyalah field `group` di setiap host: tidak ada record grup tersendiri. Ganti nama,
+    // hapus, dan pindah grup hanya mengubah `group` + `updated_at` host yang terdampak, sehingga
+    // ikut tersinkron per host (last-write-wins) dan data host lain (kredensial dsb.) tidak tersentuh.
+
+    /// Nama grup host pribadi yang dipakai (tanpa spasi di awal/akhir, tanpa duplikat), urut abjad.
+    /// Grup yang hanya beda huruf besar/kecil tetap terpisah agar bisa digabung lewat ganti nama.
+    /// Grup host tim tidak termasuk.
+    pub fn host_groups(&self) -> Vec<String> {
+        let data = self.data.lock().unwrap();
+        let mut out: Vec<String> =
+            data.hosts.iter().filter(|h| !h.deleted).filter_map(|h| group_name(&h.group)).map(str::to_string).collect();
+        out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+        out.dedup();
+        out
+    }
+
+    /// Ganti nama grup `old`: semua host di grup itu pindah ke `new` (spasi di awal/akhir dibuang).
+    /// Kalau `new` sudah dipakai grup lain (huruf besar/kecil diabaikan), host digabung ke grup
+    /// itu dengan penulisan yang sudah ada. Mengembalikan jumlah host yang dipindah.
+    pub fn rename_group(&self, old: String, new: String) -> Result<u32, CoreError> {
+        let new = new.trim();
+        if new.is_empty() {
+            return Err(empty_group());
+        }
+        // Bagian tanpa grup ("HOSTS") tidak bisa diganti namanya.
+        let old = old.trim();
+        let mut data = self.data.lock().unwrap();
+        if old.is_empty() || !data.hosts.iter().any(|h| !h.deleted && group_name(&h.group) == Some(old)) {
+            return Err(CoreError::NotFound);
+        }
+        let target = existing_group(&data.hosts, new, Some(old)).unwrap_or_else(|| new.to_string());
+        let n = regroup(&mut data.hosts, |h| group_name(&h.group) == Some(old), Some(target));
+        if n > 0 {
+            self.persist(&data)?;
+        }
+        Ok(n)
+    }
+
+    /// Hapus grup: host di dalamnya TIDAK ikut terhapus, hanya pindah ke bagian tanpa grup.
+    /// Mengembalikan jumlah host yang dipindah.
+    pub fn delete_group(&self, name: String) -> Result<u32, CoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(empty_group());
+        }
+        let mut data = self.data.lock().unwrap();
+        let n = regroup(&mut data.hosts, |h| group_name(&h.group) == Some(name), None);
+        if n > 0 {
+            self.persist(&data)?;
+        }
+        Ok(n)
+    }
+
+    /// Pindahkan host ke grup lain (`None` / kosong = tanpa grup). Nama yang sama dengan grup yang
+    /// sudah ada (huruf besar/kecil diabaikan) memakai penulisan grup itu. Mengembalikan jumlah host
+    /// yang benar-benar berpindah.
+    pub fn move_hosts_to_group(&self, ids: Vec<String>, group: Option<String>) -> Result<u32, CoreError> {
+        let mut data = self.data.lock().unwrap();
+        let target = group
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(|g| existing_group(&data.hosts, g, None).unwrap_or_else(|| g.to_string()));
+        let n = regroup(&mut data.hosts, |h| ids.contains(&h.id), target);
+        if n > 0 {
+            self.persist(&data)?;
+        }
+        Ok(n)
+    }
+
     // ---- Keychain ----
 
     /// Semua SSH key aktif, urut berdasarkan label.
@@ -578,6 +649,40 @@ impl Vault {
     }
 }
 
+/// Nama grup tanpa spasi di awal/akhir; `None` jika host tidak bergrup.
+fn group_name(g: &Option<String>) -> Option<&str> {
+    g.as_deref().map(str::trim).filter(|g| !g.is_empty())
+}
+
+fn empty_group() -> CoreError {
+    CoreError::Server { msg: "Nama grup tidak boleh kosong".into() }
+}
+
+/// Penulisan grup yang sudah dipakai dengan nama `name` (huruf besar/kecil diabaikan), selain `except`.
+/// Kalau `name` persis sama dengan grup yang ada, itu yang dipakai.
+fn existing_group(hosts: &[Host], name: &str, except: Option<&str>) -> Option<String> {
+    let groups = || hosts.iter().filter(|h| !h.deleted).filter_map(|h| group_name(&h.group)).filter(|g| Some(*g) != except);
+    groups()
+        .find(|g| *g == name)
+        .or_else(|| groups().find(|g| g.to_lowercase() == name.to_lowercase()))
+        .map(str::to_string)
+}
+
+/// Set `group` host aktif yang cocok; hanya host yang grupnya benar-benar berubah yang diberi
+/// `updated_at` baru. Mengembalikan jumlahnya.
+fn regroup(hosts: &mut [Host], pick: impl Fn(&Host) -> bool, group: Option<String>) -> u32 {
+    let now = now_ms();
+    let mut n = 0;
+    for h in hosts.iter_mut().filter(|h| !h.deleted && pick(h)) {
+        if h.group != group {
+            h.group = group.clone();
+            h.updated_at = now;
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Tulis file yang hanya bisa dibaca pemiliknya (0600 di Unix), tidak bergantung umask.
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -758,6 +863,101 @@ mod tests {
         assert!(v2.keys().is_empty());
         assert_eq!(v2.hosts().into_iter().find(|x| x.id == h.id).unwrap().key_id, None);
         fs::remove_file(path).ok();
+    }
+
+    fn grouped(label: &str, group: Option<&str>) -> Host {
+        let mut h = sample();
+        h.label = label.into();
+        h.group = group.map(Into::into);
+        h
+    }
+
+    fn group_of(v: &Vault, id: &str) -> Option<String> {
+        v.hosts().into_iter().find(|h| h.id == id).unwrap().group
+    }
+
+    #[test]
+    fn rename_merge_delete_and_move_groups() {
+        let path = tmp_path("groups");
+        let v = Vault::create(path.clone(), "rahasia123".into()).unwrap();
+        let c = v.upsert_credential(cred("Deploy", "deploy", "pw-1")).unwrap();
+        let mut web = grouped("web", Some("BIZNET 9"));
+        web.credential_id = Some(c.id.clone());
+        let web = v.upsert_host(web).unwrap();
+        let db = v.upsert_host(grouped("db", Some(" BIZNET 9 "))).unwrap();
+        let kantor = v.upsert_host(grouped("kantor", Some("Kantor"))).unwrap();
+        let loose = v.upsert_host(grouped("loose", None)).unwrap();
+        assert_eq!(v.host_groups(), vec!["BIZNET 9", "Kantor"]);
+
+        // Nama kosong ditolak; bagian tanpa grup & grup yang tidak ada tidak bisa di-rename
+        assert!(v.rename_group("BIZNET 9".into(), "   ".into()).is_err());
+        assert!(matches!(v.rename_group("".into(), "X".into()), Err(CoreError::NotFound)));
+        assert!(matches!(v.rename_group("Nope".into(), "X".into()), Err(CoreError::NotFound)));
+        assert!(v.delete_group(" ".into()).is_err());
+
+        // Rename: semua host ikut, spasi dibuang, data lain tidak berubah
+        let before = v.hosts().into_iter().find(|h| h.id == web.id).unwrap();
+        assert_eq!(v.rename_group("BIZNET 9".into(), "  Biznet Jakarta ".into()).unwrap(), 2);
+        assert_eq!(group_of(&v, &web.id).as_deref(), Some("Biznet Jakarta"));
+        assert_eq!(group_of(&v, &db.id).as_deref(), Some("Biznet Jakarta"));
+        let after = v.hosts().into_iter().find(|h| h.id == web.id).unwrap();
+        assert_eq!(Host { group: before.group.clone(), updated_at: before.updated_at, ..after.clone() }, before);
+        assert_eq!((after.username.as_str(), after.password.as_deref(), after.credential_id.as_deref()), ("deploy", Some("pw-1"), Some(c.id.as_str())));
+
+        // Rename ke nama grup lain (beda huruf besar/kecil) = gabung, memakai penulisan yang ada
+        assert_eq!(v.rename_group("Biznet Jakarta".into(), "kantor".into()).unwrap(), 2);
+        assert_eq!(v.host_groups(), vec!["Kantor"]);
+        assert_eq!(group_of(&v, &web.id).as_deref(), Some("Kantor"));
+
+        // Pindah per host: ke grup baru, ke grup yang ada, lalu tanpa grup
+        assert_eq!(v.move_hosts_to_group(vec![loose.id.clone()], Some(" Lab ".into())).unwrap(), 1);
+        assert_eq!(group_of(&v, &loose.id).as_deref(), Some("Lab"));
+        assert_eq!(v.move_hosts_to_group(vec![loose.id.clone()], Some("LAB".into())).unwrap(), 0);
+        assert_eq!(v.move_hosts_to_group(vec![db.id.clone()], Some("lab".into())).unwrap(), 1);
+        assert_eq!(group_of(&v, &db.id).as_deref(), Some("Lab"));
+        assert_eq!(v.move_hosts_to_group(vec![db.id.clone()], None).unwrap(), 1);
+        assert_eq!(group_of(&v, &db.id), None);
+
+        // Delete: host tetap ada, hanya grupnya dilepas
+        assert_eq!(v.delete_group("Kantor".into()).unwrap(), 2);
+        assert_eq!(v.hosts().len(), 4);
+        assert_eq!((group_of(&v, &web.id), group_of(&v, &kantor.id)), (None, None));
+        assert_eq!(v.host_groups(), vec!["Lab"]);
+
+        // Tetap sama setelah vault dibuka ulang
+        let hosts = v.hosts();
+        drop(v);
+        let v = Vault::unlock(path.clone(), "rahasia123".into()).unwrap();
+        assert_eq!(v.hosts(), hosts);
+        fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn group_changes_sync() {
+        let a_path = tmp_path("gsync-a");
+        let b_path = tmp_path("gsync-b");
+        let a = Vault::create(a_path.clone(), "rahasia123".into()).unwrap();
+        let h1 = a.upsert_host(grouped("web", Some("BIZNET 9"))).unwrap();
+        let h2 = a.upsert_host(grouped("db", Some("BIZNET 9"))).unwrap();
+        let h3 = a.upsert_host(grouped("lab", Some("Lab"))).unwrap();
+        fs::write(&b_path, a.encrypted_blob().unwrap()).unwrap();
+        let b = Vault::unlock(b_path.clone(), "rahasia123".into()).unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        a.rename_group("BIZNET 9".into(), "Biznet".into()).unwrap();
+        a.delete_group("Lab".into()).unwrap();
+        let out = b.merge_remote(a.encrypted_blob().unwrap()).unwrap();
+        assert!(out.local_changed && !out.remote_outdated);
+        assert_eq!(b.hosts(), a.hosts());
+        assert_eq!((group_of(&b, &h1.id), group_of(&b, &h2.id), group_of(&b, &h3.id)), (Some("Biznet".into()), Some("Biznet".into()), None));
+
+        // Pindah host di B sampai ke A
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        b.move_hosts_to_group(vec![h3.id.clone()], Some("Biznet".into())).unwrap();
+        a.merge_remote(b.encrypted_blob().unwrap()).unwrap();
+        assert_eq!(a.host_groups(), vec!["Biznet"]);
+        assert_eq!(a.hosts(), b.hosts());
+        for p in [a_path, b_path] { fs::remove_file(p).ok(); }
     }
 
     #[test]

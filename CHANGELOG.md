@@ -8,6 +8,10 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
+### Baru
+- **Kelola grup host.** Arahkan kursor ke judul grup di halaman Hosts (atau klik kanan) untuk mengganti nama atau menghapus grup. Mengganti nama ke nama grup lain akan menggabungkan keduanya setelah dikonfirmasi. Menghapus grup tidak menghapus host di dalamnya, host hanya pindah ke HOSTS. Klik kanan host → Pindah ke grup untuk memindahkan host. Field Grup di form host menyarankan grup yang sudah ada agar tidak ada grup dobel karena salah ketik. (macOS, Windows, Linux)
+- **Buka/tutup grup.** Klik judul grup di halaman Hosts untuk menutup atau membuka daftar host di bawahnya, termasuk bagian HOSTS. Menu grup punya Buka semua grup dan Tutup semua grup. Statusnya diingat per perangkat. Saat mencari, grup yang berisi hasil selalu terbuka. (macOS, Windows, Linux)
+
 ## [0.5.8] — 2026-12-14
 
 ### Baru

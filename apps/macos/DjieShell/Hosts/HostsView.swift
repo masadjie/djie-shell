@@ -13,12 +13,49 @@ struct HostsView: View {
     @State private var importing = false
     #endif
     @Namespace private var ns
+    // Ganti nama / gabung / hapus grup
+    @State private var renaming: String?
+    @State private var newName = ""
+    @State private var merging: GroupMerge?
+    @State private var deleting: String?
+    // Grup yang ditutup ("" = bagian HOSTS), JSON array. Lokal per perangkat, tidak ikut vault / sync.
+    @AppStorage("hosts.collapsedGroups") private var collapsedJSON = "[]"
+    // Saat mencari semua grup berisi hasil terbuka; klik judul saat mencari hanya berlaku sampai kata cari berubah.
+    @State private var searchCollapsed: Set<String> = []
+
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private var savedCollapsed: Set<String> {
+        get { Set((try? JSONDecoder().decode([String].self, from: Data(collapsedJSON.utf8))) ?? []) }
+        nonmutating set { collapsedJSON = String(decoding: (try? JSONEncoder().encode(newValue.sorted())) ?? Data("[]".utf8), as: UTF8.self) }
+    }
+
+    private func isCollapsed(_ g: String) -> Bool { searching ? searchCollapsed.contains(g) : savedCollapsed.contains(g) }
+
+    private func setCollapsed(_ groups: [String], _ on: Bool) {
+        withAnimation(.djie) {
+            if searching {
+                if on { searchCollapsed.formUnion(groups) } else { searchCollapsed.subtract(groups) }
+            } else {
+                var s = savedCollapsed
+                if on { s.formUnion(groups) } else { s.subtract(groups) }
+                savedCollapsed = s
+            }
+        }
+    }
+
+    /// Grup diganti nama / digabung: status buka-tutup ikut nama baru. Digabung = status grup tujuan dipakai.
+    private func renameCollapsed(_ old: String, to name: String, merged: Bool) {
+        var s = savedCollapsed
+        if s.remove(old) != nil && !merged { s.insert(name) }
+        savedCollapsed = s
+    }
 
     private var filtered: [Host] { model.hosts.filter { $0.matches(query) } }
 
     /// Dikelompokkan per grup; host tanpa grup di bagian "Hosts".
     private var grouped: [(String, [Host])] {
-        let dict = Dictionary(grouping: filtered) { $0.group?.isEmpty == false ? $0.group! : "" }
+        let dict = Dictionary(grouping: filtered) { $0.group?.trimmingCharacters(in: .whitespaces) ?? "" }
         return dict.keys.sorted { a, b in a.isEmpty ? false : (b.isEmpty ? true : a < b) }
             .map { ($0, dict[$0]!) }
     }
@@ -37,25 +74,25 @@ struct HostsView: View {
                     } else {
                         ForEach(grouped, id: \.0) { group, hosts in
                             VStack(alignment: .leading, spacing: 12) {
-                                HStack(spacing: 8) {
-                                    Text(group.isEmpty ? "HOSTS" : group.uppercased())
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .tracking(1.2)
-                                    Text("\(hosts.count)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .padding(.horizontal, 6).padding(.vertical, 1)
-                                        .background(Theme.ink.opacity(0.08), in: Capsule())
-                                    Rectangle().fill(Theme.ink.opacity(0.07)).frame(height: 1)
-                                }
-                                .foregroundStyle(.secondary)
+                                let closed = isCollapsed(group)
+                                GroupHeader(name: group, count: hosts.count, collapsed: closed,
+                                            editable: !group.isEmpty && model.groups.contains(group),
+                                            onToggle: { setCollapsed([group], !closed) },
+                                            onExpandAll: { setCollapsed(grouped.map(\.0), false) },
+                                            onCollapseAll: { setCollapsed(grouped.map(\.0), true) },
+                                            onRename: { newName = group; renaming = group },
+                                            onDelete: { deleting = group })
 
-                                if layout == .grid {
+                                if closed {
+                                    EmptyView()
+                                } else if layout == .grid {
                                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 360), spacing: 14)], spacing: 14) {
                                         ForEach(Array(hosts.enumerated()), id: \.element.id) { i, h in
                                             HostTile(host: h, layout: .grid, ns: ns)
                                                 .staggerIn(i, base: 0)
                                         }
                                     }
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
                                 } else {
                                     VStack(spacing: 6) {
                                         ForEach(Array(hosts.enumerated()), id: \.element.id) { i, h in
@@ -63,6 +100,7 @@ struct HostsView: View {
                                                 .staggerIn(i, base: 0)
                                         }
                                     }
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
                                 }
                             }
                         }
@@ -80,6 +118,27 @@ struct HostsView: View {
             }
         }
         .animation(.djie, value: model.selection.isEmpty)
+        .onChange(of: query) { searchCollapsed = [] }
+        .alert(L("Ganti nama grup"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { old in
+            TextField(L("Nama grup"), text: $newName)
+            Button(L("Ganti nama")) { rename(old) }
+                .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button(L("Batal"), role: .cancel) {}
+        }
+        .alert(merging.map { L("Gabungkan ke grup “{}”?", $0.into) } ?? "",
+               isPresented: Binding(get: { merging != nil }, set: { if !$0 { merging = nil } }), presenting: merging) { m in
+            Button(L("Gabungkan")) { if model.renameGroup(m.old, to: m.into) { renameCollapsed(m.old, to: m.into, merged: true); model.flash(L("Grup “{}” digabung ke “{}”", m.old, m.into)) } }
+            Button(L("Batal"), role: .cancel) {}
+        } message: { m in
+            Text(L("Grup “{}” sudah ada. {} host dari “{}” akan dipindah ke sana.", m.into, model.hostCount(inGroup: m.old), m.old))
+        }
+        .confirmationDialog(deleting.map { L("Hapus grup “{}”?", $0) } ?? "",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { name in
+            Button(L("Hapus grup"), role: .destructive) { model.deleteGroup(name); var s = savedCollapsed; s.remove(name); savedCollapsed = s; model.flash(L("Grup “{}” dihapus", name)) }
+            Button(L("Batal"), role: .cancel) {}
+        } message: { name in
+            Text(L("{} host akan dipindah ke HOSTS (tanpa grup). Host tidak ikut terhapus.", model.hostCount(inGroup: name)))
+        }
         #if DEBUG
         // Tes tampilan: jendela impor di dalam jendela utama (sheet tidak bisa ditangkap screenshot latar)
         .overlay {
@@ -88,6 +147,18 @@ struct HostsView: View {
             }
         }
         #endif
+    }
+
+    /// Nama sudah dipakai grup lain → tanya dulu apakah mau digabung.
+    private func rename(_ old: String) {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != old else { return }
+        if let other = model.groupNamed(name, except: old) {
+            // Alert berikutnya setelah alert ganti nama tertutup
+            DispatchQueue.main.async { merging = GroupMerge(old: old, into: other) }
+            return
+        }
+        if model.renameGroup(old, to: name) { renameCollapsed(old, to: name, merged: false); model.flash(L("Grup diganti nama menjadi “{}”", name)) }
     }
 
     private var header: some View {
@@ -128,6 +199,69 @@ struct HostsView: View {
                 Button { model.editingHost = .blank() } label: { Image(systemName: "plus") }
                     .buttonStyle(PrimaryButtonStyle()).help(L("Host Baru"))
             }
+        }
+    }
+}
+
+struct GroupMerge: Identifiable {
+    let old: String
+    let into: String
+    var id: String { old + "→" + into }
+}
+
+/// Judul grup + jumlah host. Grup milik sendiri punya tombol "…" (muncul saat hover) dan menu klik kanan
+/// untuk ganti nama / hapus. Bagian "HOSTS" (tanpa grup) dan grup host tim tidak bisa diubah.
+struct GroupHeader: View {
+    let name: String
+    let count: Int
+    let collapsed: Bool
+    let editable: Bool
+    let onToggle: () -> Void
+    let onExpandAll: () -> Void
+    let onCollapseAll: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .bold))
+                .rotationEffect(.degrees(collapsed ? -90 : 0))
+                .frame(width: 12)
+            Text(name.isEmpty ? "HOSTS" : name.uppercased())
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(1.2)
+            Text("\(count)")
+                .font(.system(size: 10, weight: .bold))
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(Theme.ink.opacity(0.08), in: Capsule())
+            // Menu sendiri menangani klik, jadi tidak ikut menutup / membuka grup
+            Menu { actions } label: {
+                Image(systemName: "ellipsis").font(.system(size: 11, weight: .semibold)).frame(width: 18, height: 14)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help(L("Opsi grup"))
+            .opacity(hover ? 1 : 0)
+            Rectangle().fill(Theme.ink.opacity(0.07)).frame(height: 1)
+        }
+        .foregroundStyle(.secondary)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onToggle)
+        .help(collapsed ? L("Klik untuk membuka") : L("Klik untuk menutup"))
+        .onHover { h in withAnimation(.djieHover) { hover = h } }
+        .contextMenu { actions }
+        .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(L("Buka semua grup"), action: onExpandAll)
+        Button(L("Tutup semua grup"), action: onCollapseAll)
+        if editable {
+            Divider()
+            Button(L("Ganti nama grup…"), action: onRename)
+            Divider()
+            Button(L("Hapus grup…"), role: .destructive, action: onDelete)
         }
     }
 }
@@ -174,6 +308,8 @@ struct HostTile: View {
     @State private var hover = false
     @State private var mouse: CGPoint = .zero
     @State private var confirmingDelete = false
+    @State private var askingGroup = false
+    @State private var groupName = ""
 
     private var color: Color { Color(hex: host.color) }
     private var selected: Bool { model.selection.contains(host.id) }
@@ -207,6 +343,12 @@ struct HostTile: View {
             if NSEvent.modifierFlags.contains(.command) || !model.selection.isEmpty { toggle() }
         })
         .contextMenu { menu }
+        .alert(L("Grup baru"), isPresented: $askingGroup) {
+            TextField(L("Nama grup"), text: $groupName)
+            Button(L("Pindahkan")) { model.moveToGroup(moveTargets, group: groupName) }
+                .disabled(groupName.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button(L("Batal"), role: .cancel) {}
+        }
         .confirmDelete($confirmingDelete, title: L("Hapus host “{}”?", host.title),
                        message: L("Host ini dihapus dari vault beserta pengaturannya, juga di perangkat lain yang tersinkron. Tidak bisa dibatalkan.")) { model.delete(host) }
     }
@@ -452,8 +594,27 @@ struct HostTile: View {
             model.flash(L("Alamat disalin"))
         }
         if !host.isTeam {
+            moveMenu
             Divider()
             Button(L("Hapus…"), role: .destructive) { confirmingDelete = true }
+        }
+    }
+
+    /// Kalau host ini termasuk host yang dipilih, semua host terpilih ikut pindah.
+    private var moveTargets: [String] { selected ? Array(model.selection) : [host.id] }
+
+    private var moveMenu: some View {
+        let current = host.group?.trimmingCharacters(in: .whitespaces) ?? ""
+        return Menu(L("Pindah ke grup")) {
+            ForEach(model.groups, id: \.self) { g in
+                Button { model.moveToGroup(moveTargets, group: g) } label: {
+                    if g == current { Label(g, systemImage: "checkmark") } else { Text(g) }
+                }
+            }
+            if !model.groups.isEmpty { Divider() }
+            Button(L("Grup baru…")) { groupName = ""; askingGroup = true }
+            Button(L("Tanpa grup")) { model.moveToGroup(moveTargets, group: nil) }
+                .disabled(current.isEmpty && moveTargets.count == 1)
         }
     }
 
