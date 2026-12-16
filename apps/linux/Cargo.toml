@@ -1,6 +1,6 @@
 [package]
 name = "djie-shell"
-version = "0.5.8"
+version = "0.5.9"
 edition = "2024"
 description = "Djie Shell untuk Linux (GTK4 + libadwaita + VTE)"
 license = "MIT"

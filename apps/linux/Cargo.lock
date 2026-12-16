@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "djie-core"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "djie-shell"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "base64 0.22.1",
  "djie-core",
