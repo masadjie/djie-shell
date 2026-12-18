@@ -226,7 +226,7 @@ Sejak v0.5.5 fitur Linux sama dengan Mac & Windows: Dashboard, SFTP, Docker, Dat
 
 | Versi | Tanggal | Sorotan |
 |---|---|---|
-| [**0.5.9**](CHANGELOG.md#059--2026-12-16) | 16 Des 2026 | Kelola grup host (ganti nama, gabung, hapus, pindah host) & buka/tutup grup di halaman Hosts |
+| [**0.5.9**](CHANGELOG.md#059--2026-12-18) | 18 Des 2026 | Kelola grup host (ganti nama, gabung, hapus, pindah host) & buka/tutup grup di halaman Hosts |
 | [0.5.8](CHANGELOG.md#058--2026-12-14) | 14 Des 2026 | Identitas login untuk banyak host, Workspace terminal di Windows, banyak hasil query sekaligus & folder objek ala SSMS |
 | [0.5.7](CHANGELOG.md#057--2026-12-09) | 9 Des 2026 | Link di terminal Windows bisa dibuka & disalin, Dashboard lancar dengan ratusan server, tombol "+" tab berisi daftar host |
 | [0.5.6](CHANGELOG.md#056--2026-12-06) | 6 Des 2026 | Konfirmasi sebelum menghapus (host, snippet, port forwarding, koneksi database, backup), Linux tidak lagi beta |

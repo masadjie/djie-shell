@@ -8,7 +8,7 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
-## [0.5.9] — 2026-12-16
+## [0.5.9] — 2026-12-18
 
 ### Baru
 - **Kelola grup host.** Arahkan kursor ke judul grup di halaman Hosts (atau klik kanan) untuk mengganti nama atau menghapus grup. Mengganti nama ke nama grup lain akan menggabungkan keduanya setelah dikonfirmasi. Menghapus grup tidak menghapus host di dalamnya, host hanya pindah ke HOSTS. Klik kanan host → Pindah ke grup untuk memindahkan host. Field Grup di form host menyarankan grup yang sudah ada agar tidak ada grup dobel karena salah ketik. Kontribusi [@dimasardnsyh](https://github.com/dimasardnsyh) ([#16](https://github.com/masadjie/djie-shell/pull/16)). (macOS, Windows, Linux)
