@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.UI;
 using Microsoft.UI.Input;
@@ -19,6 +20,11 @@ internal sealed class HostsPage : PageBase
     private readonly StackPanel _groups = new() { Spacing = 26 };
     private readonly Border _selectionBar = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 24) };
     private TextBlock? _subtitle;
+    // Grup yang ditutup ("" = bagian HOSTS). Disimpan lokal per perangkat, bukan di vault.
+    private readonly HashSet<string> _collapsed = [.. Settings.List(Settings.CollapsedGroups)];
+    // Saat mencari semua grup berisi hasil terbuka; klik judul saat mencari hanya berlaku sampai kata cari berubah.
+    private readonly HashSet<string> _searchCollapsed = [];
+    private string[] _shownGroups = [];
 
     private bool IsGrid => (Settings.Str(Settings.HostLayout) ?? "grid") == "grid";
 
@@ -46,7 +52,7 @@ internal sealed class HostsPage : PageBase
         layout.Name = "layoutSwitch";
         var eye = Ui.IconBtn(M.HideAddresses ? G.EyeOff : G.Eye, M.HideAddresses ? L.T("Tampilkan alamat host") : L.T("Sembunyikan alamat host"), () => { M.HideAddresses = !M.HideAddresses; RerenderHeader(); });
         eye.Background = Theme.Ink(0.07);
-        var search = Ui.Search(L.T("Cari host, IP, tag…"), _query, q => { _query = q; Render(); }, M.EditingHost == null ? 220 : 160);
+        var search = Ui.Search(L.T("Cari host, IP, tag…"), _query, q => { _query = q; _searchCollapsed.Clear(); Render(); }, M.EditingHost == null ? 220 : 160);
         var add = Ui.Primary(L.T("Host Baru"), G.Add, () => M.Edit(HostExt.Blank()));
         ToolTipService.SetToolTip(add, L.T("Host baru (Ctrl+N)"));
         var import = Ui.IconBtn(G.Download, L.T("Impor dari PuTTY, WinSCP, MobaXterm, ssh config…"), () => _ = ImportHostsDialog.Show());
@@ -100,15 +106,14 @@ internal sealed class HostsPage : PageBase
         }
         else
         {
-            var groups = hosts.GroupBy(h => string.IsNullOrWhiteSpace(h.Group) ? "" : h.Group!)
+            var groups = hosts.GroupBy(h => string.IsNullOrWhiteSpace(h.Group) ? "" : h.Group!.Trim())
                 .OrderBy(g => g.Key == "" ? 1 : 0).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
             int n = 0;
+            _shownGroups = groups.Select(g => g.Key).ToArray();
             foreach (var g in groups)
             {
-                var title = Ui.Row(8, Ui.Caps(g.Key == "" ? "Hosts" : L.Msg(g.Key)), Ui.Pill(g.Count().ToString()));
-                var line = new Border { Height = 1, Background = Theme.Ink(0.07), VerticalAlignment = VerticalAlignment.Center };
-                var head = Ui.Columns("Auto,*", 10, title, line);
-                UIElement items;
+                var collapsed = IsCollapsed(g.Key);
+                FrameworkElement items;
                 if (IsGrid)
                 {
                     var rep = new ItemsRepeater
@@ -124,7 +129,11 @@ internal sealed class HostsPage : PageBase
                     foreach (var h in g) col.Children.Add(Tile(h, false, n++));
                     items = col;
                 }
-                _groups.Children.Add(Ui.Col(12, head, items));
+                items.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+                var section = Ui.Col(12);
+                section.Children.Add(GroupHeader(g.Key, g.Count(), items));
+                section.Children.Add(items);
+                _groups.Children.Add(section);
             }
         }
         RenderSelectionBar(hosts);
@@ -267,11 +276,186 @@ internal sealed class HostsPage : PageBase
         f.Items.Add(new MenuFlyoutSeparator());
         Item("Salin alamat", G.Link, () => { Ui.CopyText(h.Address()); M.Flash(L.T("Alamat disalin")); });
         if (h.IsTeam()) return f;
+        f.Items.Add(MoveMenu(h));
         f.Items.Add(new MenuFlyoutSeparator());
         var del = new MenuFlyoutItem { Text = L.T("Hapus"), Icon = new FontIcon { Glyph = G.Delete }, Foreground = Theme.Brush("#E5484D") };
         del.Click += async (_, _) => { if (await Ui.Confirm(L.T("Hapus host “{}”?", h.Title()), L.T("Host akan dihapus dari vault di semua perangkat yang tersinkron."))) M.Delete(h); };
         f.Items.Add(del);
         return f;
+    }
+
+    // MARK: Grup
+
+    private bool Searching => _query.Trim().Length > 0;
+    private HashSet<string> CollapseSet => Searching ? _searchCollapsed : _collapsed;
+    private bool IsCollapsed(string key) => CollapseSet.Contains(key);
+
+    private void SaveCollapsed() => Settings.Set(Settings.CollapsedGroups, _collapsed.Count == 0 ? null : _collapsed.OrderBy(x => x).ToArray());
+
+    private void SetCollapsed(string key, bool on)
+    {
+        if (on) CollapseSet.Add(key); else CollapseSet.Remove(key);
+        if (!Searching) SaveCollapsed();
+    }
+
+    /// <summary>Expand all / Collapse all: semua grup yang sedang tampil.</summary>
+    private void SetAllCollapsed(bool on)
+    {
+        foreach (var k in _shownGroups) { if (on) CollapseSet.Add(k); else CollapseSet.Remove(k); }
+        if (!Searching) SaveCollapsed();
+        Render();
+    }
+
+    /// <summary>Grup diganti nama / digabung: status buka-tutup ikut nama baru. Digabung = status grup tujuan dipakai.</summary>
+    private void RenameCollapsed(string old, string name, bool merged)
+    {
+        if (_collapsed.Remove(old) && !merged) _collapsed.Add(name);
+        SaveCollapsed();
+        Render();
+    }
+
+    /// <summary>Judul grup: klik untuk menutup / membuka daftar host (chevron di kiri). Tombol "…" (muncul saat hover)
+    /// dan menu klik kanan berisi Expand all / Collapse all, plus ganti nama / hapus untuk grup milik sendiri.
+    /// Bagian "Hosts" (tanpa grup) dan grup host tim tidak bisa diubah.</summary>
+    private Grid GroupHeader(string name, int count, FrameworkElement items)
+    {
+        var collapsed = IsCollapsed(name);
+        var rotate = new RotateTransform { Angle = collapsed ? -90 : 0, CenterX = 5, CenterY = 5 };
+        var chevron = new FontIcon { Glyph = G.ChevronDown, FontSize = 10, Width = 10, Height = 10, Foreground = Theme.Text3, RenderTransform = rotate };
+        var title = Ui.Row(8, chevron, Ui.Caps(name == "" ? "Hosts" : L.Msg(name)), Ui.Pill(count.ToString()));
+        var line = new Border { Height = 1, Background = Theme.Ink(0.07), VerticalAlignment = VerticalAlignment.Center };
+        var own = name != "" && M.Groups.Contains(name);
+
+        var menu = GroupMenu(name, own);
+        var more = Ui.IconBtn(G.More, L.T("Opsi grup"), () => { }, size: 12);
+        more.Flyout = menu;
+        more.Padding = new Thickness(6, 2, 6, 2);
+        more.Opacity = 0;
+        more.GotFocus += (_, _) => more.Opacity = 1;
+        more.LostFocus += (_, _) => more.Opacity = 0;
+        // Klik tombol menu tidak ikut menutup / membuka grup
+        more.Tapped += (_, e) => e.Handled = true;
+        var head = Ui.Columns("Auto,Auto,*", 6, title, more, line);
+        head.Background = new SolidColorBrush(Colors.Transparent);
+        head.ContextFlyout = menu;
+        ToolTipService.SetToolTip(title, collapsed ? L.T("Klik untuk membuka") : L.T("Klik untuk menutup"));
+        head.PointerEntered += (_, _) => more.Opacity = 1;
+        head.PointerExited += (_, _) => { if (more.FocusState == FocusState.Unfocused) more.Opacity = 0; };
+        head.Tapped += (_, e) =>
+        {
+            if (e.Handled) return;
+            var close = items.Visibility == Visibility.Visible;
+            SetCollapsed(name, close);
+            items.Visibility = close ? Visibility.Collapsed : Visibility.Visible;
+            ToolTipService.SetToolTip(title, close ? L.T("Klik untuk membuka") : L.T("Klik untuk menutup"));
+            Animate(rotate, "Angle", close ? -90 : 0);
+            if (!close) { items.Opacity = 0; Animate(items, "Opacity", 1); }
+        };
+        return head;
+    }
+
+    private static void Animate(DependencyObject target, string property, double to)
+    {
+        var a = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
+        {
+            To = to, Duration = new Duration(TimeSpan.FromMilliseconds(180)), EnableDependentAnimation = true,
+            EasingFunction = new Microsoft.UI.Xaml.Media.Animation.CubicEase { EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut }
+        };
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(a, target);
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(a, property);
+        var sb = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        sb.Children.Add(a);
+        sb.Begin();
+    }
+
+    private MenuFlyout GroupMenu(string name, bool own)
+    {
+        var f = new MenuFlyout();
+        var expand = new MenuFlyoutItem { Text = L.T("Buka semua grup"), Icon = new FontIcon { Glyph = G.ChevronDown } };
+        expand.Click += (_, _) => SetAllCollapsed(false);
+        var collapse = new MenuFlyoutItem { Text = L.T("Tutup semua grup"), Icon = new FontIcon { Glyph = G.ChevronRight } };
+        collapse.Click += (_, _) => SetAllCollapsed(true);
+        f.Items.Add(expand);
+        f.Items.Add(collapse);
+        if (!own) return f;
+        var rename = new MenuFlyoutItem { Text = L.T("Ganti nama grup"), Icon = new FontIcon { Glyph = G.Rename } };
+        rename.Click += (_, _) => _ = RenameGroup(name);
+        var del = new MenuFlyoutItem { Text = L.T("Hapus grup"), Icon = new FontIcon { Glyph = G.Delete }, Foreground = Theme.Brush("#E5484D") };
+        del.Click += (_, _) => _ = DeleteGroup(name);
+        f.Items.Add(new MenuFlyoutSeparator());
+        f.Items.Add(rename);
+        f.Items.Add(new MenuFlyoutSeparator());
+        f.Items.Add(del);
+        return f;
+    }
+
+    private int OwnCount(string group) => M.OwnHosts.Count(h => h.Group?.Trim() == group);
+
+    /// <summary>Minta nama grup. Tombol simpan mati selama nama kosong. Kembalikan nama tanpa spasi di awal/akhir.</summary>
+    private static async System.Threading.Tasks.Task<string?> AskGroupName(string title, string text, string primary)
+    {
+        var field = Ui.Field(L.T("Nama grup"), text);
+        var d = Ui.Dialog(title, field, primary);
+        d.IsPrimaryButtonEnabled = text.Trim().Length > 0;
+        field.TextChanged += (_, _) => d.IsPrimaryButtonEnabled = field.Text.Trim().Length > 0;
+        field.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter && field.Text.Trim().Length > 0) { d.Hide(); field.Tag = "ok"; } };
+        field.Loaded += (_, _) => { field.Focus(FocusState.Programmatic); field.SelectAll(); };
+        var ok = await d.ShowAsync() == ContentDialogResult.Primary || field.Tag as string == "ok";
+        var name = field.Text.Trim();
+        return ok && name.Length > 0 ? name : null;
+    }
+
+    private async System.Threading.Tasks.Task RenameGroup(string old)
+    {
+        if (await AskGroupName(L.T("Ganti nama grup"), old, L.T("Ganti nama")) is not { } name || name == old) return;
+        if (M.GroupNamed(name, old) is { } other)
+        {
+            var n = OwnCount(old);
+            var merge = await Ui.Confirm(L.T("Gabungkan ke grup “{}”?", other),
+                L.T("Grup “{}” sudah ada. {} host dari “{}” akan dipindah ke sana.", other, n, old), L.T("Gabungkan"), destructive: false);
+            if (!merge) return;
+            if (M.RenameGroup(old, other)) { RenameCollapsed(old, other, merged: true); M.Flash(L.T("Grup “{}” digabung ke “{}”", old, other)); }
+            return;
+        }
+        if (M.RenameGroup(old, name)) { RenameCollapsed(old, name, merged: false); M.Flash(L.T("Grup diganti nama menjadi “{}”", name)); }
+    }
+
+    private async System.Threading.Tasks.Task DeleteGroup(string name)
+    {
+        var n = OwnCount(name);
+        var msg = L10n.English && n == 1
+            ? "1 host will move to HOSTS (no group). Hosts are not deleted."
+            : L.T("{} host akan dipindah ke HOSTS (tanpa grup). Host tidak ikut terhapus.", n);
+        if (!await Ui.Confirm(L.T("Hapus grup “{}”?", name), msg, L.T("Hapus grup"))) return;
+        M.DeleteGroup(name);
+        if (_collapsed.Remove(name)) SaveCollapsed();
+        M.Flash(L.T("Grup “{}” dihapus", name));
+    }
+
+    /// <summary>Submenu "Pindah ke grup". Kalau host ini termasuk host yang dipilih, semua host terpilih ikut pindah.</summary>
+    private MenuFlyoutSubItem MoveMenu(Host h)
+    {
+        var sub = new MenuFlyoutSubItem { Text = L.T("Pindah ke grup"), Icon = new FontIcon { Glyph = G.Folder } };
+        IEnumerable<string> Targets() => M.Selection.Contains(h.Id) ? M.Selection.ToArray() : [h.Id];
+        var current = h.Group?.Trim() ?? "";
+        foreach (var g in M.Groups)
+        {
+            var i = new MenuFlyoutItem { Text = L.Msg(g), Icon = new FontIcon { Glyph = g == current ? G.Check : G.Folder } };
+            i.Click += (_, _) => M.MoveToGroup(Targets(), g);
+            sub.Items.Add(i);
+        }
+        if (M.Groups.Length > 0) sub.Items.Add(new MenuFlyoutSeparator());
+        var create = new MenuFlyoutItem { Text = L.T("Grup baru…"), Icon = new FontIcon { Glyph = G.NewFolder } };
+        create.Click += async (_, _) =>
+        {
+            var ids = Targets().ToArray();
+            if (await AskGroupName(L.T("Grup baru"), "", L.T("Pindahkan")) is { } name) M.MoveToGroup(ids, name);
+        };
+        sub.Items.Add(create);
+        var none = new MenuFlyoutItem { Text = L.T("Tanpa grup"), Icon = new FontIcon { Glyph = current == "" ? G.Check : G.Close }, IsEnabled = current != "" || Targets().Count() > 1 };
+        none.Click += (_, _) => M.MoveToGroup(Targets(), null);
+        sub.Items.Add(none);
+        return sub;
     }
 
     private void Duplicate(Host h)

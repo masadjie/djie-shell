@@ -32,6 +32,68 @@ fn opt(s: &str) -> Option<String> {
     if t.is_empty() { None } else { Some(t.to_string()) }
 }
 
+/// Isi daftar grup; nama grup disimpan di nama widget baris.
+fn fill_groups(list: &gtk::ListBox, items: &[String]) {
+    while let Some(c) = list.first_child() {
+        list.remove(&c);
+    }
+    for g in items {
+        let r = gtk::ListBoxRow::builder().child(&gtk::Label::builder().label(g).xalign(0.0).build()).can_focus(false).build();
+        r.set_widget_name(g);
+        list.append(&r);
+    }
+}
+
+/// Field grup: tombol panah berisi semua grup yang ada, dan saran yang tersaring saat mengetik.
+/// Nama baru tetap boleh diketik.
+fn group_picker(row: &adw::EntryRow, groups: Vec<String>) {
+    if groups.is_empty() {
+        return;
+    }
+    // Panah: semua grup
+    let all = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    all.add_css_class("navigation-sidebar");
+    let pick = gtk::Popover::builder().child(&gtk::ScrolledWindow::builder().child(&all).propagate_natural_height(true).max_content_height(260).min_content_width(200).build()).build();
+    let arrow = gtk::MenuButton::builder().icon_name("pan-down-symbolic").valign(gtk::Align::Center).tooltip_text(tr!("Pilih grup")).popover(&pick).build();
+    arrow.add_css_class("flat");
+    row.add_suffix(&arrow);
+
+    // Saran saat mengetik: tidak mengambil fokus dari field
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    list.add_css_class("navigation-sidebar");
+    let pop = gtk::Popover::builder().child(&list).autohide(false).has_arrow(false).position(gtk::PositionType::Bottom).halign(gtk::Align::Start).build();
+    pop.set_can_focus(false);
+    pop.set_parent(row);
+    let p = pop.clone();
+    row.connect_destroy(move |_| p.unparent());
+
+    fill_groups(&all, &groups);
+    for (l, p) in [(&all, &pick), (&list, &pop)] {
+        let (row, p) = (row.clone(), p.clone());
+        l.connect_row_activated(move |_, r| {
+            row.set_text(&r.widget_name());
+            row.set_position(-1);
+            p.popdown();
+        });
+    }
+    let (l, p) = (list.clone(), pop.clone());
+    row.connect_changed(move |row| {
+        let t = row.text().trim().to_lowercase();
+        let m: Vec<String> = groups.iter().filter(|g| !t.is_empty() && g.to_lowercase().contains(&t) && g.to_lowercase() != t).cloned().collect();
+        let focused = row.has_focus() || row.focus_child().is_some();
+        if m.is_empty() || !focused {
+            p.popdown();
+            return;
+        }
+        fill_groups(&l, &m);
+        p.popup();
+    });
+    let focus = gtk::EventControllerFocus::new();
+    let p = pop.clone();
+    focus.connect_leave(move |_| p.popdown());
+    row.add_controller(focus);
+}
+
 /// Buka editor. `None` = host baru.
 pub fn open(ctx: &Ctx, existing: Option<Host>) {
     if ctx.vault().is_none() {
@@ -88,7 +150,9 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
     // ---- General ----
     let g_gen = adw::PreferencesGroup::builder().title(tr!("General")).build();
     let label = entry(&tr!("Label"), &h.label);
-    let group = entry(&tr!("Grup"), h.group.as_deref().unwrap_or(""));
+    let group = entry(&tr!("Grup (pilih atau ketik nama baru)"), h.group.as_deref().unwrap_or(""));
+    let groups = ctx.vault().map(|v| v.host_groups()).unwrap_or_default();
+    group_picker(&group, groups.clone());
     let tags = entry(&tr!("Tag (pisahkan dengan koma)"), &h.tags.join(", "));
     let port = adw::SpinRow::with_range(1.0, 65535.0, 1.0);
     port.set_title(&tr!("SSH di port"));
@@ -342,6 +406,7 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
         let (proxy_kind, proxy_host, proxy_port, proxy_user, proxy_pass) =
             (proxy_kind.clone(), proxy_host.clone(), proxy_port.clone(), proxy_user.clone(), proxy_pass.clone());
         let color = color.clone();
+        let groups = groups.clone();
         move || -> Result<Host, String> {
             let mut h = base.clone();
             h.hostname = hostname.text().trim().to_string();
@@ -349,7 +414,10 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
                 return Err(tr!("Isi IP atau hostname dulu"));
             }
             h.label = label.text().trim().to_string();
-            h.group = opt(&group.text());
+            // Nama yang sama dengan grup yang ada (beda huruf besar/kecil) memakai penulisan grup itu: tidak ada grup dobel.
+            h.group = opt(&group.text()).map(|g| {
+                groups.iter().find(|x| **x == g).or_else(|| groups.iter().find(|x| x.to_lowercase() == g.to_lowercase())).cloned().unwrap_or(g)
+            });
             h.tags = tags.text().split(',').filter_map(opt).collect();
             h.color = color.borrow().clone();
             h.port = port.value() as u16;

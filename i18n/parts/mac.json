@@ -1077,5 +1077,7 @@
  "Seret untuk mengubah lebar kolom, klik ganda untuk menyesuaikan isi": "Drag to resize the column, double-click to fit its contents",
  "{} sel disalin": "{} cells copied",
  "⌘⏎ menjalankan teks yang diblok": "⌘⏎ runs the selected text",
- "Kontributor": "Contributor"
+ "Kontributor": "Contributor",
+ "Ganti nama grup…": "Rename group…",
+ "Hapus grup…": "Delete group…"
 }

@@ -166,5 +166,6 @@
  "key .ppk memakai passphrase; ekspor dulu ke OpenSSH lewat PuTTYgen lalu impor di Keychain": "the .ppk key has a passphrase; export it to OpenSSH with PuTTYgen first, then import it in the Keychain",
  "jenis key .ppk {} belum didukung; ekspor ke OpenSSH lewat PuTTYgen": ".ppk key type {} is not supported yet; export it to OpenSSH with PuTTYgen",
  "bukan file .ppk": "not a .ppk file",
- "format file tidak dikenali. Pakai ekspor PuTTY/WinSCP (.reg), WinSCP.ini, MobaXterm.ini/.mxtsessions, ~/.ssh/config, atau CSV": "unrecognized file format. Use a PuTTY/WinSCP export (.reg), WinSCP.ini, MobaXterm.ini/.mxtsessions, ~/.ssh/config, or CSV"
+ "format file tidak dikenali. Pakai ekspor PuTTY/WinSCP (.reg), WinSCP.ini, MobaXterm.ini/.mxtsessions, ~/.ssh/config, atau CSV": "unrecognized file format. Use a PuTTY/WinSCP export (.reg), WinSCP.ini, MobaXterm.ini/.mxtsessions, ~/.ssh/config, or CSV",
+ "Nama grup tidak boleh kosong": "Group name cannot be empty"
 }

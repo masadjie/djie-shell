@@ -79,6 +79,8 @@ final class AppModel {
     var phase: Phase
     var section: Section = .hosts
     var hosts: [Host] = []
+    /// Nama grup host pribadi yang dipakai, urut abjad (tanpa grup host tim).
+    var groups: [String] = []
     var keys: [SshKey] = []
     /// Identitas login (username + password / key) yang bisa dipakai banyak host.
     var credentials: [Credential] = []
@@ -542,7 +544,7 @@ final class AppModel {
         sessions = []
         activeSessionID = nil
         vault = nil
-        hosts = []; keys = []; credentials = []; snippets = []; forwards = []; logs = []; databases = []
+        hosts = []; groups = []; keys = []; credentials = []; snippets = []; forwards = []; logs = []; databases = []
         dbWorkspace = nil
         dbTabs = []
         dashboard.reset()
@@ -584,6 +586,7 @@ final class AppModel {
         teams = vault.teams()
         // Host tim ikut tampil di daftar host (read-only); key-nya disimpan terpisah dari Keychain.
         hosts = vault.hosts() + vault.teamHosts()
+        groups = vault.hostGroups()
         teamKeys = vault.teamKeys()
         keys = vault.keys()
         credentials = vault.credentials()
@@ -761,6 +764,39 @@ final class AppModel {
         try? vault?.deleteHost(id: host.id)
         selection.remove(host.id)
         changed()
+    }
+
+    // MARK: Grup host (hanya field group host yang berubah; ikut sync per host)
+
+    /// Grup lain yang sudah memakai nama ini (huruf besar/kecil diabaikan), selain `except`.
+    func groupNamed(_ name: String, except: String? = nil) -> String? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        return groups.first { $0 == n && $0 != except }
+            ?? groups.first { $0.caseInsensitiveCompare(n) == .orderedSame && $0 != except }
+    }
+
+    /// Jumlah host pribadi di grup ini.
+    func hostCount(inGroup name: String) -> Int {
+        ownHosts.filter { $0.group?.trimmingCharacters(in: .whitespaces) == name }.count
+    }
+
+    @discardableResult
+    func renameGroup(_ old: String, to name: String) -> Bool {
+        do { try vault?.renameGroup(old: old, new: name); changed(); return true }
+        catch { flash(error.djieMessage); return false }
+    }
+
+    func deleteGroup(_ name: String) {
+        do { try vault?.deleteGroup(name: name); changed() }
+        catch { flash(error.djieMessage) }
+    }
+
+    func moveToGroup(_ ids: [String], group: String?) {
+        let own = ids.filter { host(id: $0)?.isTeam == false }
+        guard !own.isEmpty else { return }
+        let g = group?.trimmingCharacters(in: .whitespaces)
+        do { try vault?.moveHostsToGroup(ids: own, group: g?.isEmpty == false ? g : nil); changed() }
+        catch { flash(error.djieMessage) }
     }
 
     func host(id: String?) -> Host? { hosts.first { $0.id == id } }

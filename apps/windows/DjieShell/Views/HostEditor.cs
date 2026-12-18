@@ -100,7 +100,8 @@ internal sealed class HostEditor : Grid
         {
             Hostname = _h.Hostname.Trim(),
             Tags = _tags.Split(',').Select(t => t.Trim()).Where(t => t.Length > 0).ToArray(),
-            Group = string.IsNullOrWhiteSpace(_h.Group) ? null : _h.Group!.Trim(),
+            // Nama yang sama dengan grup yang ada (beda huruf besar/kecil) memakai penulisan grup itu: tidak ada grup dobel.
+            Group = string.IsNullOrWhiteSpace(_h.Group) ? null : M.GroupNamed(_h.Group!) ?? _h.Group!.Trim(),
             Env = _h.Env.Where(e => !string.IsNullOrWhiteSpace(e.Name)).ToArray(),
         };
         if (M.Save(h) is not { } saved) return;
@@ -143,15 +144,18 @@ internal sealed class HostEditor : Grid
     {
         var label = Ui.Field("Label", _h.Label);
         label.TextChanged += (_, _) => _h = _h with { Label = label.Text };
-        var groups = M.OwnHosts.Select(x => x.Group).Where(g => !string.IsNullOrWhiteSpace(g)).Distinct().Cast<string>().ToList();
-        var group = new AutoSuggestBox { PlaceholderText = L.T("Grup"), Text = _h.Group ?? "" };
+        // Dropdown autocomplete: semua grup yang ada saat fokus / klik panah, disaring saat mengetik; nama baru tetap boleh.
+        var groups = M.Groups;
+        var group = new AutoSuggestBox { PlaceholderText = L.T("Grup (pilih atau ketik nama baru)"), Text = _h.Group ?? "", QueryIcon = new FontIcon { Glyph = G.ChevronDown, FontSize = 11 } };
+        List<string> Matches() => group.Text.Trim().Length == 0 ? [.. groups] : groups.Where(g => g.Contains(group.Text.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        void Open(bool all) { List<string> list = all ? [.. groups] : Matches(); group.ItemsSource = list; group.IsSuggestionListOpen = list.Count > 0; }
         group.TextChanged += (s, a) =>
         {
             _h = _h with { Group = group.Text };
-            if (a.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
-                group.ItemsSource = groups.Where(g => g.Contains(group.Text, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (a.Reason == AutoSuggestionBoxTextChangeReason.UserInput) Open(false);
         };
-        group.GotFocus += (_, _) => { if (group.Text.Length == 0) { group.ItemsSource = groups; group.IsSuggestionListOpen = groups.Count > 0; } };
+        group.GotFocus += (_, _) => Open(false);
+        group.QuerySubmitted += (_, a) => { if (a.ChosenSuggestion == null) Open(true); };
         group.SuggestionChosen += (_, a) => { group.Text = a.SelectedItem as string ?? ""; _h = _h with { Group = group.Text }; };
         var tags = Ui.Field(L.T("Tag (pisahkan dengan koma)"), _tags);
         tags.TextChanged += (_, _) => _tags = tags.Text;

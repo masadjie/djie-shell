@@ -306,5 +306,9 @@
  "Ekspor CSV hasil yang aktif (grid yang terakhir diklik). Tiap grid juga punya tombol Ekspor CSV sendiri.": "Export the active result as CSV (the grid you clicked last). Each grid also has its own Export CSV button.",
  "Tampilan hasil": "Results view",
  "baris": "rows",
- "Kontributor": "Contributor"
+ "Kontributor": "Contributor",
+ "Pilih grup": "Pick a group",
+ "Ganti nama grup…": "Rename group…",
+ "Hapus grup…": "Delete group…",
+ "Klik untuk membuka / menutup": "Click to expand / collapse"
 }
