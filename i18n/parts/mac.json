@@ -1079,5 +1079,21 @@
  "⌘⏎ menjalankan teks yang diblok": "⌘⏎ runs the selected text",
  "Kontributor": "Contributor",
  "Ganti nama grup…": "Rename group…",
- "Hapus grup…": "Delete group…"
+ "Hapus grup…": "Delete group…",
+ "Buka kunci Djie Shell untuk melihat server.": "Unlock Djie Shell to see your servers.",
+ "Djie Shell tertutup": "Djie Shell is closed",
+ "Klik kanan widget untuk memilih server lain.": "Right-click the widget to choose another server.",
+ "Klik untuk membuka dan mulai memantau.": "Click to open it and start monitoring.",
+ "Kondisi dan trafik semua server dalam satu widget.": "Health and traffic of every server in one widget.",
+ "Semua server": "All servers",
+ "Server tidak ditemukan": "Server not found",
+ "Tambahkan host di Djie Shell.": "Add a host in Djie Shell.",
+ "Total trafik": "Total traffic",
+ "Trafik, CPU, RAM, dan disk satu server pilihanmu.": "Traffic, CPU, RAM, and disk of one server you choose.",
+ "Semua server dalam satu layar: CPU, RAM, disk, dan uptime": "All servers on one screen: CPU, RAM, disk, and uptime",
+ "rata-rata 3 pembacaan terakhir": "average of the last 3 readings",
+ "Refresh server": "Server refresh",
+ "Tiap {} detik": "Every {} seconds",
+ "Tiap 1 menit": "Every minute",
+ "Seberapa sering data server diambil. Pilih jeda lebih lama supaya lebih ringan.": "How often server data is fetched. Choose a longer interval for less load."
 }

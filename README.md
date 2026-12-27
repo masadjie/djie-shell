@@ -84,7 +84,7 @@ Grid atau list, dikelompokkan per grup, warna kartu bebas. Pilih beberapa host l
 | **Lanjutan** | Jump host, proxy SOCKS5/HTTP, agent forwarding, startup snippet, env var |
 | **Terminal lokal** | zsh di Mac, PowerShell / CMD / WSL di Windows — tab di samping sesi SSH |
 | **Info server** | Spesifikasi (OS, kernel, CPU, uptime) + grafik live CPU, RAM, jaringan, dan storage |
-| **Dashboard** | Semua server dalam satu layar: CPU, RAM, disk, uptime, jaringan; notifikasi saat server mati atau penuh; langsung split & broadcast |
+| **Dashboard** | Semua server dalam satu layar: CPU, RAM, disk, uptime, jaringan; notifikasi saat server mati atau penuh; langsung split & broadcast; widget desktop (macOS) |
 | **Jalankan perintah** | Satu perintah ke banyak server paralel, hasil per server (exit code, output, durasi) |
 | **Kelola Server** | Proses ala htop (kill), service systemd (start/stop/restart/boot), editor crontab dengan bahasa biasa, log journalctl & file log |
 | **Split & broadcast** | 2–4 terminal berdampingan; ketik sekali, jalan di semua panel (⌘D, ⇧⌘B) |
@@ -198,6 +198,7 @@ MySQL, MariaDB, PostgreSQL, SQL Server, SQLite, Redis, MongoDB, ClickHouse, plus
    ```bash
    xattr -cr "/Applications/Djie Shell.app"
    ```
+   Widget desktop tidak muncul di Edit Widgets? Jalankan perintah yang sama, lalu buka lagi Djie Shell.
 
 **Windows 10 / 11** (x64 & ARM64)
 
@@ -226,7 +227,8 @@ Sejak v0.5.5 fitur Linux sama dengan Mac & Windows: Dashboard, SFTP, Docker, Dat
 
 | Versi | Tanggal | Sorotan |
 |---|---|---|
-| [**0.5.9**](CHANGELOG.md#059--2026-12-18) | 18 Des 2026 | Kelola grup host (ganti nama, gabung, hapus, pindah host) & buka/tutup grup di halaman Hosts |
+| [**0.5.10**](CHANGELOG.md#0510--2026-12-27) | 27 Des 2026 | Widget desktop macOS untuk trafik & performa server, atur jeda refresh server, pemakaian CPU lebih ringan |
+| [0.5.9](CHANGELOG.md#059--2026-12-18) | 18 Des 2026 | Kelola grup host (ganti nama, gabung, hapus, pindah host) & buka/tutup grup di halaman Hosts |
 | [0.5.8](CHANGELOG.md#058--2026-12-14) | 14 Des 2026 | Identitas login untuk banyak host, Workspace terminal di Windows, banyak hasil query sekaligus & folder objek ala SSMS |
 | [0.5.7](CHANGELOG.md#057--2026-12-09) | 9 Des 2026 | Link di terminal Windows bisa dibuka & disalin, Dashboard lancar dengan ratusan server, tombol "+" tab berisi daftar host |
 | [0.5.6](CHANGELOG.md#056--2026-12-06) | 6 Des 2026 | Konfirmasi sebelum menghapus (host, snippet, port forwarding, koneksi database, backup), Linux tidak lagi beta |
@@ -344,7 +346,7 @@ cd core && DJIE_STACK_ROOT=/tmp/djie-stack cargo test --test stack_live -- --ign
 Naikkan versi (`core/Cargo.toml`, `apps/macos/project.yml`, `DjieShell.csproj`, `DjieShell.iss`), tambahkan catatan di `CHANGELOG.md`, lalu push tag — GitHub Actions membuat draft release berisi DMG macOS dan `Setup.exe` Windows.
 
 ```bash
-git tag v0.5.9 && git push origin v0.5.9
+git tag v0.5.10 && git push origin v0.5.10
 ```
 
 </details>

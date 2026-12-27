@@ -114,6 +114,7 @@ final class AppModel {
     var showServerInfo = false { didSet { syncServerStats() } }
     var serverStats: ServerStats?
     let dashboard = DashboardModel()
+    @ObservationIgnored let widgetFeed = WidgetFeed()
     let admin = AdminModel()
     let backups = BackupModel()
     /// Hanya tes: buka sheet Backup untuk koneksi ini.
@@ -201,6 +202,7 @@ final class AppModel {
         vault = v
         reload()
         phase = .main
+        widgetFeed.start(self)
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-DjieDemoEdit") { editingHost = hosts.first }
         if args.contains("-DjieDemoLocal") { openLocalTerminal(run: ProcessInfo.processInfo.environment["DJIE_DEMO_RUN"]) }
@@ -547,6 +549,7 @@ final class AppModel {
         hosts = []; groups = []; keys = []; credentials = []; snippets = []; forwards = []; logs = []; databases = []
         dbWorkspace = nil
         dbTabs = []
+        widgetFeed.stop(.locked)
         dashboard.reset()
         admin.close()
         Task { await admin.select(nil, model: self) }
@@ -568,6 +571,7 @@ final class AppModel {
         backups.startTimer(app: self)
         Task { await backups.runDue(self) }
         autoLocker.start { [weak self] in self?.lock() }
+        widgetFeed.start(self)
     }
 
     /// Cek rilis baru. `manual` = dipanggil dari menu, tampilkan hasil walau sudah terbaru.
@@ -594,11 +598,18 @@ final class AppModel {
         forwards = vault.forwards()
         logs = vault.logs()
         databases = vault.databases()
-        // Notifikasi Dashboard aktif → pantau terus, ikut perubahan host
-        if dashboard.alerts { dashboard.start(self) }
+        // Notifikasi Dashboard atau widget aktif → pantau terus, ikut perubahan host
+        if watchesInBackground { dashboard.start(self) }
     }
 
     // MARK: Dashboard
+
+    /// Server tetap dipantau walau halaman Dashboard tidak dibuka (notifikasi aktif atau ada widget desktop).
+    var watchesInBackground: Bool { dashboard.alerts || widgetFeed.installed }
+
+    func stopDashboardIfIdle() {
+        if !watchesInBackground, section != .dashboard || activeSessionID != nil { dashboard.stop() }
+    }
 
     func setDashboardAlerts(_ on: Bool) async {
         if on, !(await Notifier.shared.requestPermission()) {
@@ -609,8 +620,8 @@ final class AppModel {
         if on {
             dashboard.start(self)
             flash(L("Notifikasi aktif — Dashboard memantau semua server di latar belakang"))
-        } else if section != .dashboard || activeSessionID != nil {
-            dashboard.stop()
+        } else {
+            stopDashboardIfIdle()
         }
     }
 

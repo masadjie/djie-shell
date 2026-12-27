@@ -6,6 +6,13 @@ options:
   createIntermediateGroups: true
   developmentLanguage: id
 
+settings:
+  base:
+    # Build tes memakai APP_BUNDLE_ID lain supaya tidak bentrok dengan app yang terpasang
+    APP_BUNDLE_ID: com.djieshell.app
+    MARKETING_VERSION: 0.5.10
+    CURRENT_PROJECT_VERSION: 16
+
 packages:
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
@@ -23,7 +30,9 @@ targets:
       # Ikon Nerd Font untuk prompt Oh My Posh / Starship (dibagi dengan Windows)
       - path: ../../fonts/SymbolsNerdFontMono-Regular.ttf
         buildPhase: resources
+      - Shared
     dependencies:
+      - target: DjieShellWidget
       - framework: Frameworks/DjieCoreFFI.xcframework
         embed: false
       - package: SwiftTerm
@@ -34,9 +43,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Djie Shell
-        PRODUCT_BUNDLE_IDENTIFIER: com.djieshell.app
-        MARKETING_VERSION: 0.5.9
-        CURRENT_PROJECT_VERSION: 15
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Djie Shell
@@ -50,3 +57,36 @@ targets:
         ENABLE_HARDENED_RUNTIME: NO
         # Tanpa sandbox: app perlu menjalankan /usr/bin/ssh
         ENABLE_APP_SANDBOX: NO
+
+  # Widget desktop (WidgetKit): membaca ringkasan yang ditulis app, lihat Shared/WidgetSnapshot.swift
+  DjieShellWidget:
+    type: app-extension
+    platform: macOS
+    sources:
+      - DjieShellWidget
+      - Shared
+      - path: ../../i18n/en.json
+        buildPhase: resources
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: DjieShellWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Djie Shell
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: DjieShellWidget
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).widget
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: NO
+        # Widget wajib memakai sandbox; akses baca hanya ke folder ringkasan
+        CODE_SIGN_ENTITLEMENTS: DjieShellWidget/DjieShellWidget.entitlements
+        SKIP_INSTALL: YES

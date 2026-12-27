@@ -103,6 +103,8 @@ struct DjieLogo: View {
         .frame(width: size, height: size)
         .shadow(color: Theme.accent.opacity(glow ? 0.35 : 0.15), radius: size * 0.2)
         .onAppear {
+            // Logo kecil di sidebar selalu tampil: animasinya membuat app menggambar ulang tanpa henti (CPU ±60%)
+            guard size >= 60 else { return }
             withAnimation(.easeInOut(duration: 0.6).repeatForever()) { blink = true }
             withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { glow = true }
         }

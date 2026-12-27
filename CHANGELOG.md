@@ -8,6 +8,15 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
+## [0.5.10] — 2026-12-27
+
+### Baru
+- **Widget desktop.** Lihat trafik, CPU, RAM, dan disk server langsung dari desktop atau Notification Center. Widget Server menampilkan satu server pilihan, widget Semua server mengurutkan yang bermasalah ke atas. Klik kanan desktop → Edit Widgets → Djie Shell untuk memasang. Selama widget terpasang dan app berjalan, server dipantau di latar belakang. Widget hanya menerima nama server dan angka pemakaian. (macOS)
+- **Atur jeda refresh server.** Pilih 2, 5, 10, 30, atau 60 detik di Dashboard. Jeda lebih lama lebih ringan. (macOS)
+
+### Diperbaiki
+- App tidak lagi memakai CPU terus-menerus karena animasi logo di sidebar. (macOS)
+
 ## [0.5.9] — 2026-12-18
 
 ### Baru

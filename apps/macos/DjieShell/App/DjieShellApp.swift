@@ -15,6 +15,9 @@ struct DjieShellApp: App {
                     KeyRouter.install(model: model)
                     Notifier.shared.install(model: model)
                 }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    model.widgetFeed.stop(.closed)
+                }
                 .onChange(of: appearance) { _, mode in mode.apply() }
         }
         .windowStyle(.hiddenTitleBar)

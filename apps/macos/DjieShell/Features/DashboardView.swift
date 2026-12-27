@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - Model
 
-/// Satu server di Dashboard: koneksi SSH (ServerMonitor) yang mengambil sampel tiap 5 detik
+/// Satu server di Dashboard: koneksi SSH (ServerMonitor) yang mengambil sampel tiap `DashboardModel.interval` detik
 /// dan menyambung ulang sendiri saat server tidak bisa dihubungi.
 @MainActor
 @Observable
@@ -19,10 +19,13 @@ final class ServerTile: Identifiable {
     var state: State = .connecting
     var info: ServerInfo?
     var sample: ServerSample?
-    /// Riwayat CPU untuk grafik kecil (30 sampel ≈ 2,5 menit).
+    /// Riwayat CPU untuk grafik kecil (30 sampel).
     var cpu: [Double] = []
     var rx = 0.0
     var tx = 0.0
+    /// Riwayat trafik (byte/detik) untuk grafik widget (60 sampel).
+    @ObservationIgnored var rxHistory: [Double] = []
+    @ObservationIgnored var txHistory: [Double] = []
 
     @ObservationIgnored private var monitor: ServerMonitor?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -33,7 +36,9 @@ final class ServerTile: Identifiable {
     /// Metrik yang sedang di atas 90% (sudah dinotifikasi; dilepas lagi di bawah 85%).
     @ObservationIgnored private var alerting: Set<String> = []
 
-    static let interval: Duration = .seconds(5)
+    /// Jeda antar sampel; dibangunkan lebih awal saat jedanya diganti.
+    @ObservationIgnored private var pause: Task<Void, Never>?
+    @ObservationIgnored var interval = DashboardModel.savedInterval { didSet { if interval != oldValue { pause?.cancel() } } }
     static let retry: Duration = .seconds(20)
 
     init(host: Host) { self.host = host }
@@ -63,7 +68,11 @@ final class ServerTile: Identifiable {
                     while !Task.isCancelled {
                         let s = try await m.sample()
                         self.add(s)
-                        try await Task.sleep(for: Self.interval)
+                        let wait = self.interval
+                        let nap = Task { _ = try? await Task.sleep(for: .seconds(wait)) }
+                        self.pause = nap
+                        await nap.value
+                        try Task.checkCancellation()
                     }
                 } catch is CancellationError {
                     return
@@ -87,6 +96,7 @@ final class ServerTile: Identifiable {
     func stop() {
         task?.cancel()
         task = nil
+        pause?.cancel()
         let m = monitor
         monitor = nil
         Task { await m?.close() }
@@ -105,6 +115,8 @@ final class ServerTile: Identifiable {
             let dt = max(0.5, now.timeIntervalSince(at))
             r = Double(s.netRxBytes - p.netRxBytes) / dt
             t = Double(s.netTxBytes - p.netTxBytes) / dt
+            rxHistory = (rxHistory + [r]).suffix(60)
+            txHistory = (txHistory + [t]).suffix(60)
         }
         prev = (s, now)
         if isOffline, wasOnline { onAlert?(L("{} kembali online", host.title), L("Server bisa dihubungi lagi."), "down:\(id)") }
@@ -123,7 +135,7 @@ final class ServerTile: Identifiable {
     private func checkAlerts() {
         guard let s = sample else { return }
         let metrics: [(String, Double, String)] = [
-            ("CPU", cpu.count >= 3 ? cpuNow / 100 : 0, L("rata-rata 15 detik terakhir")),
+            ("CPU", cpu.count >= 3 ? cpuNow / 100 : 0, L("rata-rata 3 pembacaan terakhir")),
             ("RAM", memFraction, L("{} dari {} terpakai", Self.bytes(s.memUsedBytes), Self.bytes(s.memTotalBytes))),
             (L("Disk"), diskFraction, L("{} dari {} terpakai", Self.bytes(s.diskUsedBytes), Self.bytes(s.diskTotalBytes))),
         ]
@@ -202,6 +214,18 @@ final class DashboardModel {
     var alerts = UserDefaults.standard.bool(forKey: "dashboard.alerts") {
         didSet { UserDefaults.standard.set(alerts, forKey: "dashboard.alerts") }
     }
+    /// Jeda refresh semua server dalam detik (tersimpan di Mac ini). Makin lama makin ringan.
+    var interval = DashboardModel.savedInterval {
+        didSet {
+            UserDefaults.standard.set(interval, forKey: "dashboard.interval")
+            tiles.values.forEach { $0.interval = interval }
+        }
+    }
+    static let intervals = [2, 5, 10, 30, 60]
+    static var savedInterval: Int {
+        let s = UserDefaults.standard.integer(forKey: "dashboard.interval")
+        return intervals.contains(s) ? s : 5
+    }
     var filter: Filter = .all
     var query = ""
 
@@ -269,12 +293,14 @@ struct DashboardView: View {
         let tiles = dash.ordered(model)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                PageHeader(title: "Dashboard", subtitle: L("Semua server dalam satu layar — CPU, RAM, disk & uptime, diperbarui tiap 5 detik")) {
+                PageHeader(title: "Dashboard", subtitle: L("Semua server dalam satu layar: CPU, RAM, disk, dan uptime")) {
                     if dash.tiles.values.contains(where: \.isOffline) {
                         Button { dash.retryOffline(model) } label: { Image(systemName: "arrow.clockwise") }
                             .buttonStyle(SecondaryButtonStyle())
                             .help(L("Coba lagi semua server yang offline"))
                     }
+                    RefreshPicker().fixedSize()
+                        .help(L("Seberapa sering data server diambil. Pilih jeda lebih lama supaya lebih ringan."))
                     Button { Task { await model.setDashboardAlerts(!dash.alerts) } } label: {
                         Label(dash.alerts ? L("Notifikasi aktif") : L("Notifikasi"), systemImage: dash.alerts ? "bell.badge.fill" : "bell.slash")
                     }
@@ -327,8 +353,21 @@ struct DashboardView: View {
         .animation(.djieSnappy, value: dash.selection)
         .onAppear { dash.start(model) }
         .onChange(of: model.hosts) { dash.start(model) }
-        .onDisappear { if !dash.alerts { dash.stop() } }
+        .onDisappear { if !model.watchesInBackground { dash.stop() } }
         .sheet(item: Binding(get: { model.runMany }, set: { model.runMany = $0 })) { RunManyView(run: $0) }
+    }
+}
+
+/// Pilihan jeda refresh server (Dashboard dan widget memakai nilai yang sama).
+private struct RefreshPicker: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        @Bindable var dash = model.dashboard
+        Picker(L("Refresh server"), selection: $dash.interval) {
+            ForEach(DashboardModel.intervals, id: \.self) { s in
+                Text(s == 60 ? L("Tiap 1 menit") : L("Tiap {} detik", s)).tag(s)
+            }
+        }
     }
 }
 

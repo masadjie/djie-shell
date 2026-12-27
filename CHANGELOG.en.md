@@ -8,6 +8,15 @@ Indonesian version: [CHANGELOG.md](CHANGELOG.md) · Latest download: [Releases](
 
 ## [Unreleased]
 
+## [0.5.10] — 2026-12-27
+
+### New
+- **Desktop widgets.** See server traffic, CPU, RAM, and disk right on the desktop or in Notification Center. The Server widget shows one server you choose, and the All servers widget moves servers with problems to the top. Right-click the desktop → Edit Widgets → Djie Shell to add one. While a widget is installed and the app is running, servers are monitored in the background. Widgets only receive server names and usage numbers. (macOS)
+- **Server refresh interval.** Choose 2, 5, 10, 30, or 60 seconds in the Dashboard. Longer intervals use less resources. (macOS)
+
+### Fixed
+- The app no longer uses CPU constantly because of the sidebar logo animation. (macOS)
+
 ## [0.5.9] — 2026-12-18
 
 ### New
