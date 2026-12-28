@@ -10,8 +10,8 @@ settings:
   base:
     # Build tes memakai APP_BUNDLE_ID lain supaya tidak bentrok dengan app yang terpasang
     APP_BUNDLE_ID: com.djieshell.app
-    MARKETING_VERSION: 0.5.10
-    CURRENT_PROJECT_VERSION: 16
+    MARKETING_VERSION: 0.5.11
+    CURRENT_PROJECT_VERSION: 17
 
 packages:
   SwiftTerm:

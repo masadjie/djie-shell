@@ -93,6 +93,7 @@ enum KeyRouter {
                NSApp.keyWindow?.firstResponder === s.view, s.autocomplete.handle(event) {
                 return nil
             }
+            if let term = event.window?.firstResponder as? DjieTerminalView, term.handleControlKey(event) { return nil }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard mods == .command, model.phase == .main, let ch = event.charactersIgnoringModifiers else { return event }
             if ch == "w", model.activeSessionID != nil {

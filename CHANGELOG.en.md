@@ -8,6 +8,11 @@ Indonesian version: [CHANGELOG.md](CHANGELOG.md) · Latest download: [Releases](
 
 ## [Unreleased]
 
+## [0.5.11] — 2026-12-28
+
+### Fixed
+- Saving a file in `nano` no longer fails when Enter is pressed before Ctrl is released, for example after Ctrl+O. Previously that Enter never reached the server. Ctrl+Backspace and Ctrl+/ in the terminal now work too. (macOS)
+
 ## [0.5.10] — 2026-12-27
 
 ### New

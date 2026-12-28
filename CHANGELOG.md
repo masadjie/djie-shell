@@ -8,6 +8,11 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
+## [0.5.11] — 2026-12-28
+
+### Diperbaiki
+- Menyimpan file di `nano` tidak lagi gagal saat Enter ditekan ketika Ctrl belum dilepas, misalnya setelah Ctrl+O. Sebelumnya Enter itu tidak terkirim ke server. Ctrl+Backspace dan Ctrl+/ di terminal juga berfungsi. (macOS)
+
 ## [0.5.10] — 2026-12-27
 
 ### Baru

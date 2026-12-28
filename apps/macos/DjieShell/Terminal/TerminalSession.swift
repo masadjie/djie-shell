@@ -207,6 +207,19 @@ final class DjieTerminalView: LocalProcessTerminalView {
         }
     }
 
+    /// SwiftTerm membuang Ctrl+Enter, Ctrl+Backspace, dan Ctrl+/ tanpa mengirim apa pun. Di nano, Enter yang ditekan
+    /// saat Ctrl dari Ctrl+O belum dilepas jadi hilang dan file tidak tersimpan. `true` = tombol sudah dikirim.
+    func handleControlKey(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .option, .control]) == .control else { return false }
+        switch event.charactersIgnoringModifiers {
+        case "\r", "\u{03}": send([0x0D])  // Enter, Enter di numpad
+        case "\u{7F}": send([0x7F])
+        case "/": send([0x1F])
+        default: return false
+        }
+        return true
+    }
+
     // MARK: Copy / paste
 
     /// SwiftTerm tidak membuka status seleksi secara publik; validasi menu Copy-nya

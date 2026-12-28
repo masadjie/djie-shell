@@ -227,7 +227,8 @@ Sejak v0.5.5 fitur Linux sama dengan Mac & Windows: Dashboard, SFTP, Docker, Dat
 
 | Versi | Tanggal | Sorotan |
 |---|---|---|
-| [**0.5.10**](CHANGELOG.md#0510--2026-12-27) | 27 Des 2026 | Widget desktop macOS untuk trafik & performa server, atur jeda refresh server, pemakaian CPU lebih ringan |
+| [**0.5.11**](CHANGELOG.md#0511--2026-12-28) | 28 Des 2026 | Perbaikan simpan file di nano (macOS) |
+| [0.5.10](CHANGELOG.md#0510--2026-12-27) | 27 Des 2026 | Widget desktop macOS untuk trafik & performa server, atur jeda refresh server, pemakaian CPU lebih ringan |
 | [0.5.9](CHANGELOG.md#059--2026-12-18) | 18 Des 2026 | Kelola grup host (ganti nama, gabung, hapus, pindah host) & buka/tutup grup di halaman Hosts |
 | [0.5.8](CHANGELOG.md#058--2026-12-14) | 14 Des 2026 | Identitas login untuk banyak host, Workspace terminal di Windows, banyak hasil query sekaligus & folder objek ala SSMS |
 | [0.5.7](CHANGELOG.md#057--2026-12-09) | 9 Des 2026 | Link di terminal Windows bisa dibuka & disalin, Dashboard lancar dengan ratusan server, tombol "+" tab berisi daftar host |
@@ -346,7 +347,7 @@ cd core && DJIE_STACK_ROOT=/tmp/djie-stack cargo test --test stack_live -- --ign
 Naikkan versi (`core/Cargo.toml`, `apps/macos/project.yml`, `DjieShell.csproj`, `DjieShell.iss`), tambahkan catatan di `CHANGELOG.md`, lalu push tag — GitHub Actions membuat draft release berisi DMG macOS dan `Setup.exe` Windows.
 
 ```bash
-git tag v0.5.10 && git push origin v0.5.10
+git tag v0.5.11 && git push origin v0.5.11
 ```
 
 </details>
